@@ -368,23 +368,54 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
   const aniso = getTextureAnisotropy();
   raw.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
+      const hasVertexColors = Boolean(obj.geometry?.attributes?.color);
       obj.castShadow = true;
-      obj.receiveShadow = true;
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (m instanceof THREE.MeshStandardMaterial) {
-          // Many AI-generated GLBs omit metallicFactor, causing glTF to default to metalness=1.0 (pitch dark without IBL!)
-          if (!m.metalnessMap && m.metalness >= 0.98) {
-            m.metalness = 0.16;
-          }
-          if (!m.roughnessMap && m.roughness > 0.95) {
-            m.roughness = 0.74;
-          }
-          if (m.map) m.map.anisotropy = aniso;
-          if (m.normalMap) m.normalMap.anisotropy = aniso;
-          if (m.roughnessMap) m.roughnessMap.anisotropy = aniso;
-          m.needsUpdate = true;
+      // Avoid self-shadowing acne stripes across stacked micro-voxel stairs while preserving baked Voxel AO & floor shadows!
+      obj.receiveShadow = !hasVertexColors;
+
+      const remapMat = (m: THREE.Material): THREE.Material => {
+        if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+
+        // glTF 2.0 does not multiply emissiveFactor by COLOR_0 vertex colors, causing Blender's VoxelGlow
+        // (emissive=white * strength 4.6) to blow out to blinding white bloom!
+        // Replace with self-lit colored MeshBasicMaterial so every glowing voxel keeps its true violet/crimson/green/amber color.
+        const isWhiteVertexGlow =
+          hasVertexColors &&
+          (m.name.includes('VoxelGlow') ||
+            (m.emissiveIntensity > 1.2 && m.emissive.r > 0.85 && m.emissive.g > 0.85 && m.emissive.b > 0.85));
+        if (isWhiteVertexGlow) {
+          return new THREE.MeshBasicMaterial({
+            name: m.name,
+            vertexColors: true,
+            color: new THREE.Color(1.22, 1.22, 1.22),
+          });
         }
+
+        // Scene uses water-only PMREM (scene.environment = null), so high metalness renders muddy/pitch-black on armor!
+        if (!m.metalnessMap && m.metalness > 0.35) {
+          m.metalness = 0.22;
+        }
+        if (!m.roughnessMap) {
+          m.roughness = hasVertexColors
+            ? Math.min(0.84, Math.max(0.58, m.roughness))
+            : m.roughness > 0.95
+              ? 0.74
+              : m.roughness;
+        }
+        if (hasVertexColors) {
+          m.flatShading = true;
+        }
+        if (m.map) m.map.anisotropy = aniso;
+        if (m.normalMap) m.normalMap.anisotropy = aniso;
+        if (m.roughnessMap) m.roughnessMap.anisotropy = aniso;
+        m.needsUpdate = true;
+        return m;
+      };
+
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map(remapMat);
+      } else if (obj.material) {
+        obj.material = remapMat(obj.material);
       }
     }
   });
