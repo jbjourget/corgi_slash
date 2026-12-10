@@ -4,13 +4,19 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { BiomeId } from '../types';
-import { TileType, type GeneratedDungeon, type PropPlacement } from './DungeonGenerator';
+import type { GeneratedDungeon, PropPlacement } from './DungeonGenerator';
+import { buildChunkedDungeonMeshes, type TerrainChunk } from './VoxelChunkMesher';
 import {
   addVoxelBox,
+  createBarrelClusterMesh,
+  createBonePileMesh,
   createBreachMesh,
   createCampfireMesh,
+  createGothicArchwayMesh,
   createMapDeviceMesh,
   createNpcBlacksmithMesh,
+  createObsidianMonolithMesh,
+  createRubblePileMesh,
   createStrongboxMesh,
   getVoxelMaterial,
 } from '../voxel/VoxelModels';
@@ -91,6 +97,11 @@ export class DungeonRenderer {
   private decalGroup = new THREE.Group();
   private entityGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
+
+  private terrainChunks: TerrainChunk[] = [];
+  private hazardTexture: THREE.CanvasTexture | null = null;
+  private activeBiome: BiomeId = 'crypt';
+  private weatherTimer = 0;
 
   private playerLight: THREE.PointLight;
   private dirLight: THREE.DirectionalLight;
@@ -352,6 +363,17 @@ export class DungeonRenderer {
   }
 
   public buildDungeonWorld(dungeon: GeneratedDungeon): void {
+    // Dispose previous chunk geometries to keep GPU memory clean across zone transitions
+    for (const chunk of this.terrainChunks) {
+      chunk.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+        }
+      });
+    }
+    this.terrainChunks = [];
+    this.hazardTexture = null;
+
     this.worldGroup.clear();
     this.torchFlames = [];
     this.torchPositions = [];
@@ -361,139 +383,18 @@ export class DungeonRenderer {
     this.portalGroup = null;
 
     const biome = dungeon.act.biome;
+    this.activeBiome = biome;
     this.configureBiomeLighting(biome, dungeon.act.isHideout ?? false);
 
-    const gs = dungeon.gridSize;
-    const ts = dungeon.tileSize;
-
-    const floorCoords: Array<[number, number]> = [];
-    const wallCoords: Array<[number, number]> = [];
-    const hazardCoords: Array<[number, number]> = [];
-
-    for (let gz = 0; gz < gs; gz++) {
-      for (let gx = 0; gx < gs; gx++) {
-        const t = dungeon.tiles[gz * gs + gx] as TileType;
-        if (t === TileType.Floor) floorCoords.push([gx, gz]);
-        else if (t === TileType.Wall) wallCoords.push([gx, gz]);
-        else if (t === TileType.Hazard) hazardCoords.push([gx, gz]);
-      }
+    // 1. Chunked 16x16 Greedy Mesher + Pixel-Art PBR Textures + Baked Per-Vertex Ambient Occlusion
+    const built = buildChunkedDungeonMeshes(dungeon, 16);
+    this.terrainChunks = built.chunks;
+    this.hazardTexture = built.hazardTexture;
+    for (const chunk of this.terrainChunks) {
+      this.worldGroup.add(chunk.group);
     }
 
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-
-    // 1. Instanced Floor Voxel Slabs
-    const floorGeo = new THREE.BoxGeometry(ts * 0.95, 0.5, ts * 0.95);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: biome === 'wetlands' ? 0.62 : 0.82,
-      metalness: 0.1,
-      flatShading: true,
-    });
-    const floorMesh = new THREE.InstancedMesh(floorGeo, floorMat, floorCoords.length);
-    floorMesh.receiveShadow = true;
-
-    const floorPalettes: Record<BiomeId, number[]> = {
-      camp: [0x585046, 0x62584c, 0x4d463e, 0x695f52],
-      crypt: [0x4c4756, 0x565060, 0x413d4a, 0x5d5766],
-      wetlands: [0x4a5240, 0x585240, 0x3e4937, 0x625846],
-      abyss: [0x463a47, 0x543e48, 0x3a2f3d, 0x5d4145],
-    };
-    const fPal = floorPalettes[biome];
-
-    floorCoords.forEach(([gx, gz], i) => {
-      const hJitter = ((gx * 37 + gz * 17) % 5) * 0.028;
-      dummy.position.set((gx + 0.5) * ts, -0.25 + hJitter, (gz + 0.5) * ts);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      floorMesh.setMatrixAt(i, dummy.matrix);
-      color.setHex(fPal[(gx * 13 + gz * 7) % fPal.length]);
-      floorMesh.setColorAt(i, color);
-    });
-    floorMesh.instanceMatrix.needsUpdate = true;
-    if (floorMesh.instanceColor) floorMesh.instanceColor.needsUpdate = true;
-    this.worldGroup.add(floorMesh);
-
-    // 2. Instanced Perimeter Dungeon Voxel Walls
-    if (wallCoords.length > 0) {
-      const wallGeo = new THREE.BoxGeometry(ts * 0.98, 2.4, ts * 0.98);
-      const wallMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.86,
-        metalness: 0.08,
-        flatShading: true,
-      });
-      const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wallCoords.length);
-      wallMesh.castShadow = true;
-      wallMesh.receiveShadow = true;
-
-      const wallPalettes: Record<BiomeId, number[]> = {
-        camp: [0x4a423a, 0x574e44, 0x3f3831],
-        crypt: [0x393444, 0x453f52, 0x312d3b],
-        wetlands: [0x3d4736, 0x4c5240, 0x353d30],
-        abyss: [0x382838, 0x472d3b, 0x2f2130],
-      };
-      const wPal = wallPalettes[biome];
-
-      wallCoords.forEach(([gx, gz], i) => {
-        const hScale = 0.72 + ((gx * 29 + gz * 19) % 5) * 0.14;
-        dummy.position.set((gx + 0.5) * ts, (2.4 * hScale) / 2 - 0.1, (gz + 0.5) * ts);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, hScale, 1);
-        dummy.updateMatrix();
-        wallMesh.setMatrixAt(i, dummy.matrix);
-        color.setHex(wPal[(gx * 7 + gz * 11) % wPal.length]);
-        wallMesh.setColorAt(i, color);
-      });
-      wallMesh.instanceMatrix.needsUpdate = true;
-      if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
-      this.worldGroup.add(wallMesh);
-    }
-
-    // 3. Instanced Scenic Hazard Basins (Water / Mire / Lava)
-    if (hazardCoords.length > 0) {
-      const hazGeo = new THREE.BoxGeometry(ts * 1.02, 0.3, ts * 1.02);
-      const hazMat =
-        biome === 'abyss'
-          ? new THREE.MeshStandardMaterial({
-              color: 0xf97316,
-              emissive: 0xea580c,
-              emissiveIntensity: 1.9,
-              roughness: 0.3,
-              flatShading: true,
-            })
-          : biome === 'wetlands'
-            ? new THREE.MeshStandardMaterial({
-                color: 0x224b35,
-                emissive: 0x16a34a,
-                emissiveIntensity: 0.5,
-                roughness: 0.25,
-                metalness: 0.3,
-                flatShading: true,
-              })
-            : new THREE.MeshStandardMaterial({
-                color: 0x1d3544,
-                emissive: 0x0ea5e9,
-                emissiveIntensity: 0.38,
-                roughness: 0.2,
-                metalness: 0.45,
-                flatShading: true,
-              });
-
-      const hazMesh = new THREE.InstancedMesh(hazGeo, hazMat, hazardCoords.length);
-      hazardCoords.forEach(([gx, gz], i) => {
-        dummy.position.set((gx + 0.5) * ts, -0.45, (gz + 0.5) * ts);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        hazMesh.setMatrixAt(i, dummy.matrix);
-      });
-      hazMesh.instanceMatrix.needsUpdate = true;
-      this.worldGroup.add(hazMesh);
-    }
-
-    // 4. Start Waypoint & Boss Medallion (for combat dungeons)
+    // 2. Start Waypoint & Boss Medallion (for combat dungeons)
     const wp = new THREE.Group();
     wp.position.set(dungeon.startPos.x, 0.04, dungeon.startPos.z);
     const wpRing = new THREE.Mesh(
@@ -519,7 +420,7 @@ export class DungeonRenderer {
       this.worldGroup.add(bm);
     }
 
-    // 5. Biome & Hub Props + Random Events
+    // 3. Biome & Hub Props + Kitbashing Clutter + Random Events
     for (const p of dungeon.props) {
       this.buildProp(p, biome, dungeon.act.isHideout ?? false);
     }
@@ -689,6 +590,33 @@ export class DungeonRenderer {
       g = createCampfireMesh();
       g.position.set(p.x, 0, p.z);
       this.torchPositions.push({ x: p.x, z: p.z });
+    } else if (p.kind === 'archway') {
+      g = createGothicArchwayMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
+    } else if (p.kind === 'rubble') {
+      const tone =
+        biome === 'wetlands' ? 0x4c5442 : biome === 'abyss' ? 0x3b2a3e : biome === 'camp' ? 0x5c5347 : 0x514b5c;
+      g = createRubblePileMesh(tone);
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
+    } else if (p.kind === 'bones') {
+      g = createBonePileMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
+    } else if (p.kind === 'barrel') {
+      g = createBarrelClusterMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
+    } else if (p.kind === 'monolith') {
+      g = createObsidianMonolithMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     }
 
     this.worldGroup.add(g);
@@ -884,6 +812,77 @@ export class DungeonRenderer {
   }
 
   public updateVfx(dt: number, time: number): void {
+    // 1. Chunk Distance Culling (keeps 80x80 maps locked at 60 FPS)
+    const cullDistSq = 46 * 46;
+    for (let i = 0; i < this.terrainChunks.length; i++) {
+      const ch = this.terrainChunks[i];
+      const dx = ch.centerX - this.camTarget.x;
+      const dz = ch.centerZ - this.camTarget.z;
+      ch.group.visible = dx * dx + dz * dz < cullDistSq;
+    }
+
+    // 2. Animated scrolling water / mire / magma surface UVs
+    if (this.hazardTexture) {
+      const speed = this.activeBiome === 'abyss' ? 0.14 : 0.09;
+      this.hazardTexture.offset.x = (this.hazardTexture.offset.x + dt * speed) % 1;
+      this.hazardTexture.offset.y = (this.hazardTexture.offset.y + dt * speed * 0.6) % 1;
+    }
+
+    // 3. Subtle atmospheric biome weather particles (wetlands rain, abyss embers, crypt motes)
+    this.weatherTimer -= dt;
+    if (this.weatherTimer <= 0 && this.particles.length < 180) {
+      this.weatherTimer = this.activeBiome === 'wetlands' ? 0.045 : this.activeBiome === 'abyss' ? 0.08 : 0.14;
+      const wx = this.camTarget.x + (Math.random() - 0.5) * 26;
+      const wz = this.camTarget.z + (Math.random() - 0.5) * 26;
+      if (this.activeBiome === 'wetlands') {
+        const mat = getVoxelMaterial(0x93c5fd, 0x60a5fa, 0.5, 0.3);
+        const mesh = new THREE.Mesh(PARTICLE_BOX, mat);
+        mesh.scale.set(0.045, 0.55, 0.045);
+        mesh.position.set(wx, 10.5, wz);
+        this.vfxGroup.add(mesh);
+        this.particles.push({
+          mesh,
+          vx: -1.4,
+          vy: -17,
+          vz: 0.8,
+          life: 0.65,
+          maxLife: 0.65,
+          gravity: 0,
+        });
+      } else if (this.activeBiome === 'abyss') {
+        const mat = getVoxelMaterial(0xfb923c, 0xf97316, 1.9, 0.4);
+        const mesh = new THREE.Mesh(PARTICLE_BOX, mat);
+        const s = 0.08 + Math.random() * 0.08;
+        mesh.scale.set(s, s, s);
+        mesh.position.set(wx, 0.25, wz);
+        this.vfxGroup.add(mesh);
+        this.particles.push({
+          mesh,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: 1.8 + Math.random() * 1.8,
+          vz: (Math.random() - 0.5) * 1.4,
+          life: 1.4,
+          maxLife: 1.4,
+          gravity: -0.6,
+        });
+      } else if (this.activeBiome === 'crypt') {
+        const mat = getVoxelMaterial(0xc4b5fd, 0x818cf8, 0.6, 0.7);
+        const mesh = new THREE.Mesh(PARTICLE_BOX, mat);
+        mesh.scale.set(0.06, 0.06, 0.06);
+        mesh.position.set(wx, 0.8 + Math.random() * 3.5, wz);
+        this.vfxGroup.add(mesh);
+        this.particles.push({
+          mesh,
+          vx: (Math.random() - 0.5) * 0.4,
+          vy: 0.25 + Math.random() * 0.3,
+          vz: (Math.random() - 0.5) * 0.4,
+          life: 1.8,
+          maxLife: 1.8,
+          gravity: 0,
+        });
+      }
+    }
+
     // Flicker wall torches
     for (let i = 0; i < this.torchFlames.length; i++) {
       const f = this.torchFlames[i];
@@ -948,16 +947,24 @@ export class DungeonRenderer {
       p.mesh.position.x += p.vx * dt;
       p.mesh.position.y += p.vy * dt;
       p.mesh.position.z += p.vz * dt;
-      p.mesh.rotation.x += dt * 7;
-      p.mesh.rotation.y += dt * 5;
-      if (p.mesh.position.y < 0.08) {
-        p.mesh.position.y = 0.08;
-        p.vy *= -0.35;
-        p.vx *= 0.7;
-        p.vz *= 0.7;
+      if (p.gravity === 0 && p.vy < -5) {
+        if (p.mesh.position.y < 0.08) {
+          this.vfxGroup.remove(p.mesh);
+          this.particles.splice(i, 1);
+          continue;
+        }
+      } else {
+        p.mesh.rotation.x += dt * 7;
+        p.mesh.rotation.y += dt * 5;
+        if (p.mesh.position.y < 0.08) {
+          p.mesh.position.y = 0.08;
+          p.vy *= -0.35;
+          p.vx *= 0.7;
+          p.vz *= 0.7;
+        }
+        const ratio = Math.max(0.01, p.life / p.maxLife);
+        p.mesh.scale.multiplyScalar(0.97 + ratio * 0.03);
       }
-      const ratio = Math.max(0.01, p.life / p.maxLife);
-      p.mesh.scale.multiplyScalar(0.97 + ratio * 0.03);
     }
 
     for (let i = this.rings.length - 1; i >= 0; i--) {

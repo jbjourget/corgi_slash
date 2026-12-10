@@ -750,16 +750,22 @@ class PathOfCorgiGame {
     };
 
     for (const m of this.monsters) {
-      if (!m.dead) m.update(dt, this.player.x, this.player.z, this.dungeon, monsterCb);
+      if (m.dead) continue;
+      const dSq = (m.x - this.player.x) ** 2 + (m.z - this.player.z) ** 2;
+      const inRange = dSq < 34 * 34;
+      m.rig.root.visible = inRange;
+      if (inRange) {
+        m.update(dt, this.player.x, this.player.z, this.dungeon, monsterCb);
+      }
     }
 
-    // Soft separation among alive monsters
+    // Soft separation among active nearby monsters
     for (let i = 0; i < this.monsters.length; i++) {
       const a = this.monsters[i];
-      if (a.dead) continue;
+      if (a.dead || !a.rig.root.visible) continue;
       for (let j = i + 1; j < this.monsters.length; j++) {
         const b = this.monsters[j];
-        if (b.dead) continue;
+        if (b.dead || !b.rig.root.visible) continue;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const minD = a.radius + b.radius;

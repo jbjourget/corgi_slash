@@ -32,7 +32,12 @@ export interface PropPlacement {
     | 'breach'
     | 'npc_vendor'
     | 'map_device'
-    | 'campfire';
+    | 'campfire'
+    | 'archway'
+    | 'rubble'
+    | 'bones'
+    | 'barrel'
+    | 'monolith';
   x: number;
   z: number;
   rotY: number;
@@ -120,8 +125,8 @@ export function generateCampOrHideout(isHideout: boolean): GeneratedDungeon {
       kind: 'npc_vendor',
       id: 'npc-vendor',
       label: 'Forge-Toutou (Marchand & Respec)',
-      x: cx - 4.4,
-      z: cz - 1.2,
+      x: cx - 5.2,
+      z: cz - 0.6,
       rotY: 0.55,
       scale: 1,
       solid: true,
@@ -132,19 +137,21 @@ export function generateCampOrHideout(isHideout: boolean): GeneratedDungeon {
       kind: 'map_device',
       id: 'map-device',
       label: isHideout ? "Dispositif de l'Atlas Infini" : 'Portail de Campagne (Actes)',
-      x: cx + 1.4,
-      z: cz - 4.4,
+      x: cx - 1.0,
+      z: cz - 5.0,
       rotY: 0,
       scale: 1,
       solid: true,
       radius: 1.5,
     },
+    { kind: 'barrel', x: cx - 6.6, z: cz - 4.2, rotY: 0.4, scale: 1.0 },
+    { kind: 'barrel', x: cx + 4.4, z: cz + 3.2, rotY: 1.2, scale: 0.95 },
   ];
 
   if (isHideout) {
     props.push(
       { kind: 'crystal', x: 6.2 * tileSize, z: 11 * tileSize, rotY: 0.4, scale: 0.9, solid: true, radius: 0.9 },
-      { kind: 'pillar', x: 15.6 * tileSize, z: 11 * tileSize, rotY: 0, scale: 1, solid: true, radius: 0.9 }
+      { kind: 'monolith', x: 15.6 * tileSize, z: 11 * tileSize, rotY: 0, scale: 0.9, solid: true, radius: 0.9 }
     );
   } else {
     props.push(
@@ -241,7 +248,7 @@ export function getActInfo(actNumber: number, atlasTier = 0): ActInfo {
 }
 
 export function generateDungeon(act: ActInfo): GeneratedDungeon {
-  const gridSize = 44;
+  const gridSize = 80; // 160x160 world units (chunked 16x16 greedy meshed!)
   const tileSize = 2.0;
   const tiles = new Uint8Array(gridSize * gridSize); // defaults to Void (0)
   const explored = new Uint8Array(gridSize * gridSize);
@@ -257,7 +264,7 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
     return tiles[idx(gx, gz)] as TileType;
   };
 
-  // Carve rooms along a progressive dungeon spine with side branches!
+  // Carve rooms along a grand progressive dungeon spine with side branches!
   const rooms: DungeonRoom[] = [];
   const tryAddRoom = (
     gx: number,
@@ -266,16 +273,16 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
     gh: number,
     role: DungeonRoom['role']
   ): DungeonRoom | null => {
-    const pad = 2;
+    const pad = 3;
     if (gx < pad || gz < pad || gx + gw >= gridSize - pad || gz + gh >= gridSize - pad) {
       return null;
     }
     for (const r of rooms) {
       if (
-        gx < r.gx + r.gw + 2 &&
-        gx + gw + 2 > r.gx &&
-        gz < r.gz + r.gh + 2 &&
-        gz + gh + 2 > r.gz
+        gx < r.gx + r.gw + 3 &&
+        gx + gw + 3 > r.gx &&
+        gz < r.gz + r.gh + 3 &&
+        gz + gh + 3 > r.gz
       ) {
         return null;
       }
@@ -300,20 +307,20 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
     return room;
   };
 
-  // 1. Start Room (bottom-left area of isometric map)
-  const startRoom = tryAddRoom(4, 31, 7, 7, 'start')!;
+  // 1. Start Room (bottom-left sanctuary)
+  const startRoom = tryAddRoom(5, 64, 8, 8, 'start')!;
 
-  // 2. Boss Room (far top-right area for clear Start -> End progression)
-  const bossRoom = tryAddRoom(30, 4, 9, 9, 'boss')!;
+  // 2. Grand Boss Sanctum (far top-right)
+  const bossRoom = tryAddRoom(63, 5, 11, 11, 'boss')!;
 
-  // 3. Generate 5-6 intermediate chambers + 1 treasure alcove
-  const desiredIntermediates = 6;
-  for (let attempt = 0; attempt < 180 && rooms.length < desiredIntermediates + 2; attempt++) {
-    const gw = 6 + Math.floor(Math.random() * 4);
-    const gh = 6 + Math.floor(Math.random() * 4);
-    const gx = 3 + Math.floor(Math.random() * (gridSize - gw - 6));
-    const gz = 3 + Math.floor(Math.random() * (gridSize - gh - 6));
-    const role: DungeonRoom['role'] = rooms.length === 4 ? 'treasure' : 'combat';
+  // 3. Generate 11 intermediate chambers including 2 treasure/shrine alcoves
+  const desiredIntermediates = 11;
+  for (let attempt = 0; attempt < 360 && rooms.length < desiredIntermediates + 2; attempt++) {
+    const gw = 7 + Math.floor(Math.random() * 5);
+    const gh = 7 + Math.floor(Math.random() * 5);
+    const gx = 4 + Math.floor(Math.random() * (gridSize - gw - 8));
+    const gz = 4 + Math.floor(Math.random() * (gridSize - gh - 8));
+    const role: DungeonRoom['role'] = rooms.length === 4 || rooms.length === 9 ? 'treasure' : 'combat';
     tryAddRoom(gx, gz, gw, gh, role);
   }
 
@@ -324,7 +331,7 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
     return da - db;
   });
 
-  // Carve wide 3-tile navigable corridors connecting consecutive rooms + 1 shortcut loop
+  // Carve wide 3-tile navigable corridors connecting consecutive rooms + 2 tactical loops
   const carveCorridor = (r1: DungeonRoom, r2: DungeonRoom) => {
     let x = Math.floor(r1.gx + r1.gw / 2);
     let z = Math.floor(r1.gz + r1.gh / 2);
@@ -365,8 +372,9 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
   for (let i = 0; i < ordered.length - 1; i++) {
     carveCorridor(ordered[i], ordered[i + 1]);
   }
-  if (ordered.length >= 4) {
-    carveCorridor(ordered[1], ordered[ordered.length - 2]);
+  if (ordered.length >= 6) {
+    carveCorridor(ordered[1], ordered[4]);
+    carveCorridor(ordered[ordered.length - 5], ordered[ordered.length - 2]);
   }
 
   // Build crisp 1-tile perimeter walls & scenic hazard trenches (water/mire/lava) outside floor
@@ -425,8 +433,8 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
     abyss: ['voidling', 'cultist', 'golem', 'skeleton'],
   };
 
-  let strongboxPlaced = false;
-  let breachPlaced = false;
+  let strongboxCount = 0;
+  let breachCount = 0;
 
   for (const room of rooms) {
     // Wall torches near north/west corners of each room
@@ -445,7 +453,31 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
       scale: 1,
     });
 
-    // Decorative & cover props per biome
+    // Dense Non-Blocking Floor Kitbashing (Rubble, Scattered Bones, Fallen Skulls!)
+    const clutterCount = room.role === 'start' ? 2 : 4;
+    for (let k = 0; k < clutterCount; k++) {
+      const rx = (room.gx + 1 + Math.random() * (room.gw - 2)) * tileSize;
+      const rz = (room.gz + 1 + Math.random() * (room.gh - 2)) * tileSize;
+      const kind =
+        act.biome === 'crypt'
+          ? Math.random() < 0.55
+            ? 'bones'
+            : 'rubble'
+          : act.biome === 'wetlands'
+            ? Math.random() < 0.5
+              ? 'rubble'
+              : 'bones'
+            : 'rubble';
+      props.push({
+        kind,
+        x: rx,
+        z: rz,
+        rotY: Math.random() * Math.PI * 2,
+        scale: 0.85 + Math.random() * 0.4,
+      });
+    }
+
+    // Architectural & Biome Kitbashing per room
     if (room.role !== 'start') {
       if (act.biome === 'crypt') {
         if (room.gw >= 7 && room.gh >= 7) {
@@ -468,10 +500,20 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
             radius: 0.95,
           });
         }
+        // Gothic stone archway along north wall of larger chambers (image_2!)
+        if (room.gw >= 8 && Math.random() < 0.7) {
+          props.push({
+            kind: 'archway',
+            x: room.cx,
+            z: (room.gz + 0.65) * tileSize,
+            rotY: 0,
+            scale: 1,
+          });
+        }
         props.push({
           kind: 'sarcophagus',
-          x: (room.gx + room.gw - 1.5) * tileSize,
-          z: (room.gz + 1.6) * tileSize,
+          x: (room.gx + room.gw - 1.6) * tileSize,
+          z: (room.gz + 1.7) * tileSize,
           rotY: Math.random() < 0.5 ? 0 : Math.PI / 2,
           scale: 1,
           solid: true,
@@ -483,15 +525,24 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           x: (room.gx + 1.4) * tileSize,
           z: (room.gz + 1.5) * tileSize,
           rotY: Math.random() * Math.PI * 2,
-          scale: 0.9 + Math.random() * 0.3,
+          scale: 0.9 + Math.random() * 0.35,
           solid: true,
           radius: 0.85,
+        });
+        props.push({
+          kind: 'barrel',
+          x: (room.gx + 1.6) * tileSize,
+          z: (room.gz + room.gh - 1.6) * tileSize,
+          rotY: Math.random() * Math.PI,
+          scale: 1,
+          solid: true,
+          radius: 0.7,
         });
         if (room.role === 'combat' && Math.random() < 0.65) {
           props.push({
             kind: 'hut',
-            x: (room.gx + room.gw - 1.7) * tileSize,
-            z: (room.gz + 1.7) * tileSize,
+            x: (room.gx + room.gw - 1.8) * tileSize,
+            z: (room.gz + 1.8) * tileSize,
             rotY: 0,
             scale: 1,
             solid: true,
@@ -499,15 +550,24 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           });
         }
       } else {
-        // Abyssal glowing crystal clusters!
+        // Abyssal glowing crystal clusters + carved obsidian monoliths (image_4!)
         props.push({
           kind: 'crystal',
           x: (room.gx + 1.6) * tileSize,
           z: (room.gz + 1.6) * tileSize,
           rotY: Math.random() * Math.PI * 2,
-          scale: 1.0 + Math.random() * 0.4,
+          scale: 1.05 + Math.random() * 0.45,
           solid: true,
           radius: 1.05,
+        });
+        props.push({
+          kind: 'monolith',
+          x: (room.gx + room.gw - 1.8) * tileSize,
+          z: (room.gz + 1.8) * tileSize,
+          rotY: 0,
+          scale: 1,
+          solid: true,
+          radius: 0.95,
         });
         props.push({
           kind: 'crystal',
@@ -519,9 +579,27 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           radius: 0.95,
         });
       }
+    } else {
+      // Framing Gothic Archway even in the Start Room so the first frame immediately pops!
+      props.push({
+        kind: 'archway',
+        x: room.cx,
+        z: (room.gz + 0.65) * tileSize,
+        rotY: 0,
+        scale: 1,
+      });
+      props.push({
+        kind: 'barrel',
+        x: (room.gx + 1.4) * tileSize,
+        z: (room.gz + 1.6) * tileSize,
+        rotY: 0.3,
+        scale: 1,
+        solid: true,
+        radius: 0.7,
+      });
     }
 
-    // Treasure alcove: Shrine + Breakable crates!
+    // Treasure alcoves: Shrine + Breakable crates!
     if (room.role === 'treasure') {
       props.push({
         kind: 'shrine',
@@ -542,9 +620,9 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
         });
       }
     } else if (room.role === 'combat') {
-      // Place exciting PoE Random Dungeon Events (Strongbox + Breach)!
-      if (!strongboxPlaced) {
-        strongboxPlaced = true;
+      // Place 2 Strongboxes & 2 Breaches across our grand 80x80 dungeon!
+      if (strongboxCount < 2 && room.id % 3 === 1) {
+        strongboxCount++;
         props.push({
           kind: 'strongbox',
           id: `strongbox-${room.id}`,
@@ -554,8 +632,8 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           rotY: 0,
           scale: 1,
         });
-      } else if (!breachPlaced) {
-        breachPlaced = true;
+      } else if (breachCount < 2 && room.id % 3 === 2) {
+        breachCount++;
         props.push({
           kind: 'breach',
           id: `breach-${room.id}`,
@@ -565,12 +643,12 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           rotY: 0,
           scale: 1,
         });
-      } else if (Math.random() < 0.7) {
+      } else if (Math.random() < 0.75) {
         props.push({
           kind: 'crate',
           id: `crate-${crateSeq++}`,
-          x: (room.gx + 1.2) * tileSize,
-          z: (room.gz + room.gh - 1.3) * tileSize,
+          x: (room.gx + 1.3) * tileSize,
+          z: (room.gz + room.gh - 1.4) * tileSize,
           rotY: 0.2,
           scale: 1,
         });

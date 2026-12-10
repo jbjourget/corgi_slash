@@ -558,60 +558,94 @@ export class HUD {
     const d = ctx.dungeon;
     const gs = d.gridSize;
     const size = 176;
-    const cell = size / gs;
+
+    // On large 80x80 dungeons, show a crisp 46-tile scrolling tactical window centered on the Corgi!
+    const viewTiles = d.isCamp ? gs : Math.min(gs, 46);
+    const cell = size / viewTiles;
+
+    const playerTileX = ctx.player.x / d.tileSize;
+    const playerTileZ = ctx.player.z / d.tileSize;
+
+    const minTileX = d.isCamp ? 0 : Math.max(0, Math.min(gs - viewTiles, playerTileX - viewTiles / 2));
+    const minTileZ = d.isCamp ? 0 : Math.max(0, Math.min(gs - viewTiles, playerTileZ - viewTiles / 2));
+
+    const toMapX = (tx: number) => (tx - minTileX) * cell;
+    const toMapY = (tz: number) => (tz - minTileZ) * cell;
 
     mctx.fillStyle = '#09080d';
     mctx.fillRect(0, 0, size, size);
 
-    for (let gz = 0; gz < gs; gz++) {
-      for (let gx = 0; gx < gs; gx++) {
+    const gxStart = Math.max(0, Math.floor(minTileX));
+    const gxEnd = Math.min(gs, Math.ceil(minTileX + viewTiles));
+    const gzStart = Math.max(0, Math.floor(minTileZ));
+    const gzEnd = Math.min(gs, Math.ceil(minTileZ + viewTiles));
+
+    for (let gz = gzStart; gz < gzEnd; gz++) {
+      for (let gx = gxStart; gx < gxEnd; gx++) {
         const i = gz * gs + gx;
         if (!d.explored[i]) continue;
         const t = d.tiles[i] as TileType;
+        const mx = toMapX(gx);
+        const my = toMapY(gz);
         if (t === TileType.Floor) {
-          mctx.fillStyle = 'rgba(138, 128, 152, 0.45)';
-          mctx.fillRect(gx * cell, gz * cell, cell + 0.4, cell + 0.4);
+          mctx.fillStyle = 'rgba(148, 138, 165, 0.45)';
+          mctx.fillRect(mx, my, cell + 0.5, cell + 0.5);
         } else if (t === TileType.Wall) {
-          mctx.fillStyle = 'rgba(218, 184, 130, 0.75)';
-          mctx.fillRect(gx * cell, gz * cell, cell + 0.4, cell + 0.4);
+          mctx.fillStyle = 'rgba(222, 188, 134, 0.78)';
+          mctx.fillRect(mx, my, cell + 0.5, cell + 0.5);
         } else if (t === TileType.Hazard) {
           mctx.fillStyle =
             d.act.biome === 'abyss'
-              ? 'rgba(249, 115, 22, 0.55)'
+              ? 'rgba(249, 115, 22, 0.6)'
               : d.act.biome === 'wetlands'
-                ? 'rgba(34, 197, 94, 0.45)'
-                : 'rgba(56, 189, 248, 0.35)';
-          mctx.fillRect(gx * cell, gz * cell, cell + 0.4, cell + 0.4);
+                ? 'rgba(34, 197, 94, 0.48)'
+                : 'rgba(56, 189, 248, 0.38)';
+          mctx.fillRect(mx, my, cell + 0.5, cell + 0.5);
         }
       }
     }
 
-    // Event markers (Strongbox gold, Breach magenta, NPCs cyan)
+    // Event markers (Strongbox gold, Breach magenta, Shrines emerald, NPCs cyan)
     for (const p of d.props) {
-      if (p.kind === 'strongbox' || p.kind === 'breach' || p.kind === 'npc_vendor' || p.kind === 'map_device') {
+      if (
+        p.kind === 'strongbox' ||
+        p.kind === 'breach' ||
+        p.kind === 'shrine' ||
+        p.kind === 'npc_vendor' ||
+        p.kind === 'map_device'
+      ) {
         const gx = Math.floor(p.x / d.tileSize);
         const gz = Math.floor(p.z / d.tileSize);
         if (!d.explored[gz * gs + gx]) continue;
+        const mx = toMapX(p.x / d.tileSize);
+        const my = toMapY(p.z / d.tileSize);
+        if (mx < 0 || mx > size || my < 0 || my > size) continue;
         mctx.fillStyle =
           p.kind === 'strongbox'
             ? '#facc15'
             : p.kind === 'breach'
               ? '#d946ef'
-              : p.kind === 'npc_vendor'
-                ? '#fb923c'
-                : '#38bdf8';
+              : p.kind === 'shrine'
+                ? '#4ade80'
+                : p.kind === 'npc_vendor'
+                  ? '#fb923c'
+                  : '#38bdf8';
         mctx.beginPath();
-        mctx.arc((p.x / d.tileSize) * cell, (p.z / d.tileSize) * cell, 3.3, 0, Math.PI * 2);
+        mctx.arc(mx, my, 3.3, 0, Math.PI * 2);
         mctx.fill();
       }
     }
 
     if (!d.isCamp) {
-      const bx = (d.bossPos.x / d.tileSize) * cell;
-      const bz = (d.bossPos.z / d.tileSize) * cell;
+      // Edge-clamped Boss Skull compass marker so you always know which way to push!
+      const rawBx = toMapX(d.bossPos.x / d.tileSize);
+      const rawBz = toMapY(d.bossPos.z / d.tileSize);
+      const bx = Math.max(9, Math.min(size - 9, rawBx));
+      const bz = Math.max(9, Math.min(size - 9, rawBz));
+
       mctx.fillStyle = ctx.bossDefeated ? '#38bdf8' : '#ef4444';
       mctx.beginPath();
-      mctx.arc(bx, bz, 5.2, 0, Math.PI * 2);
+      mctx.arc(bx, bz, 5.5, 0, Math.PI * 2);
       mctx.fill();
       mctx.font = 'bold 9px sans-serif';
       mctx.textAlign = 'center';
@@ -621,11 +655,11 @@ export class HUD {
     }
 
     // Player Dot
-    const px = (ctx.player.x / d.tileSize) * cell;
-    const pz = (ctx.player.z / d.tileSize) * cell;
+    const px = toMapX(playerTileX);
+    const pz = toMapY(playerTileZ);
     mctx.fillStyle = '#facc15';
     mctx.beginPath();
-    mctx.arc(px, pz, 3.8, 0, Math.PI * 2);
+    mctx.arc(px, pz, 3.9, 0, Math.PI * 2);
     mctx.fill();
     mctx.strokeStyle = '#000';
     mctx.lineWidth = 1;

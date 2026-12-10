@@ -613,7 +613,6 @@ export function createMapDeviceMesh(isHideout: boolean): THREE.Group {
 
 export function createCampfireMesh(): THREE.Group {
   const g = new THREE.Group();
-  // Stone hearth ring + crossed logs + crackling voxel flame
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
     addVoxelBox(g, 0.42, 0.28, 0.42, Math.cos(a) * 0.85, 0.14, Math.sin(a) * 0.85, 0x57534e);
@@ -625,4 +624,81 @@ export function createCampfireMesh(): THREE.Group {
   addVoxelBox(g, 0.28, 0.92, 0.28, 0, 0.72, 0, 0xfef08a, 0xfacc15, 2.5);
   return g;
 }
+
+/** Gothic voxel stone archway with iron portcullis teeth (inspired by image_2!) */
+export function createGothicArchwayMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const stone = 0x524c5c;
+  const dark = 0x35303d;
+  // Twin stepped pillars
+  addVoxelBox(g, 0.85, 0.45, 0.95, -2.2, 0.22, 0, dark);
+  addVoxelBox(g, 0.85, 0.45, 0.95, 2.2, 0.22, 0, dark);
+  addVoxelBox(g, 0.65, 2.9, 0.75, -2.2, 1.8, 0, stone);
+  addVoxelBox(g, 0.65, 2.9, 0.75, 2.2, 1.8, 0, stone);
+  // Stepped gothic arch lintel
+  addVoxelBox(g, 1.1, 0.55, 0.85, -1.65, 3.45, 0, stone);
+  addVoxelBox(g, 1.1, 0.55, 0.85, 1.65, 3.45, 0, stone);
+  addVoxelBox(g, 2.9, 0.6, 0.9, 0, 3.85, 0, dark);
+  // Keystone & hanging iron portcullis bars
+  addVoxelBox(g, 0.55, 0.72, 0.98, 0, 3.9, 0, 0x6b6478);
+  for (let x = -1.2; x <= 1.21; x += 0.6) {
+    addVoxelBox(g, 0.1, 0.72, 0.1, x, 3.25, 0, 0x262930, 0, 0, 0.4, 0.8);
+  }
+  return g;
+}
+
+/** Scattered stone rubble & cracked masonry debris (non-blocking micro-voxel clutter!) */
+export function createRubblePileMesh(biomeTone: number): THREE.Group {
+  const g = new THREE.Group();
+  addVoxelBox(g, 0.48, 0.22, 0.42, -0.3, 0.11, 0.15, biomeTone);
+  addVoxelBox(g, 0.34, 0.18, 0.36, 0.25, 0.09, -0.18, biomeTone);
+  addVoxelBox(g, 0.26, 0.14, 0.24, 0.05, 0.24, 0.04, 0x6a6375);
+  addVoxelBox(g, 0.22, 0.12, 0.28, -0.52, 0.06, -0.25, 0x3b3545);
+  return g;
+}
+
+/** Scattered dungeon bones, ribcage & fallen skull (inspired by image_2!) */
+export function createBonePileMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const bone = 0xe7e0d0;
+  const shade = 0xb5ae9e;
+  // Fallen skull
+  addVoxelBox(g, 0.32, 0.28, 0.32, 0.22, 0.14, 0.12, bone);
+  addVoxelBox(g, 0.08, 0.08, 0.06, 0.16, 0.16, 0.28, 0x110e14);
+  addVoxelBox(g, 0.08, 0.08, 0.06, 0.28, 0.16, 0.28, 0x110e14);
+  // Crossed femurs & ribs
+  const b1 = addVoxelBox(g, 0.62, 0.1, 0.12, -0.22, 0.05, -0.14, shade);
+  b1.rotation.y = 0.55;
+  const b2 = addVoxelBox(g, 0.54, 0.1, 0.11, -0.1, 0.09, 0.26, bone);
+  b2.rotation.y = -0.7;
+  addVoxelBox(g, 0.36, 0.08, 0.24, -0.35, 0.06, 0.1, shade);
+  return g;
+}
+
+/** Iron-banded wooden barrel cluster (inspired by image_3!) */
+export function createBarrelClusterMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const makeBarrel = (bx: number, bz: number, h: number) => {
+    addVoxelBox(g, 0.62, h, 0.62, bx, h / 2, bz, 0x6b4423);
+    addVoxelBox(g, 0.66, 0.1, 0.66, bx, h * 0.25, bz, 0x334155, 0, 0, 0.4, 0.8);
+    addVoxelBox(g, 0.66, 0.1, 0.66, bx, h * 0.78, bz, 0x334155, 0, 0, 0.4, 0.8);
+  };
+  makeBarrel(-0.32, 0, 0.88);
+  makeBarrel(0.36, 0.22, 0.76);
+  return g;
+}
+
+/** Carved Abyssal Obsidian Monolith with glowing runes (inspired by image_4!) */
+export function createObsidianMonolithMesh(): THREE.Group {
+  const g = new THREE.Group();
+  addVoxelBox(g, 1.35, 0.4, 1.35, 0, 0.2, 0, 0x261a2b);
+  addVoxelBox(g, 0.96, 3.1, 0.96, 0, 1.9, 0, 0x36243b);
+  addVoxelBox(g, 1.12, 0.25, 1.12, 0, 3.45, 0, 0x261a2b);
+  // Glowing vertical rune glyphs on all sides
+  addVoxelBox(g, 0.18, 1.7, 1.02, 0, 1.95, 0, 0xf43f5e, 0xf43f5e, 1.9);
+  addVoxelBox(g, 1.02, 0.18, 0.18, 0, 2.35, 0, 0xd946ef, 0xd946ef, 1.9);
+  addVoxelBox(g, 1.02, 0.18, 0.18, 0, 1.55, 0, 0xf97316, 0xf97316, 1.9);
+  return g;
+}
+
 
