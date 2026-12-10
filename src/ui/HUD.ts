@@ -54,6 +54,7 @@ export interface HUDActions {
   onToggleGems: () => void;
   onToggleTree: () => void;
   onToggleControlMode: () => void;
+  onToggleMobileMode: () => void;
   onToggleMute: () => void;
   onUseFlask: (idx: 0 | 1 | 2) => void;
   onPickupLoot: (lootId: string) => void;
@@ -71,6 +72,7 @@ export interface HUDState {
   state: GameState;
   selectedClass: ClassId;
   controlMode: ControlMode;
+  mobileMode: boolean;
   player: Player;
   dungeon: GeneratedDungeon;
   boss: Monster | null;
@@ -190,6 +192,8 @@ export class HUD {
         this.actions.onToggleTree();
       } else if (act === 'control-mode') {
         this.actions.onToggleControlMode();
+      } else if (act === 'mobile-mode') {
+        this.actions.onToggleMobileMode();
       } else if (act === 'mute') {
         this.actions.onToggleMute();
       } else if (act === 'menu') {
@@ -491,8 +495,11 @@ export class HUD {
           </button>
         </div>
         <div class="hud-top-btns">
-          <button id="btn-ctrl-mode" class="hud-icon-btn" data-action="control-mode" title="Basculer déplacement ZQSD / Clic PoE">
+          <button id="btn-ctrl-mode" class="hud-icon-btn desktop-only-btn" data-action="control-mode" title="Basculer déplacement ZQSD / Clic PoE">
             ${ctx.controlMode === 'wasd' ? '⌨️ ZQSD' : '🖱️ Clic PoE'}
+          </button>
+          <button id="btn-mobile-mode" class="hud-icon-btn" data-action="mobile-mode" title="Activer / désactiver le mode Tactile Mobile">
+            ${ctx.mobileMode ? '📱 Tactile ON' : '📱 Tactile'}
           </button>
           ${
             !ctx.dungeon.isCamp

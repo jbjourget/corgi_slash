@@ -34,6 +34,7 @@ import {
   type WorldEventView,
 } from './ui/HUD';
 import { PassiveTreeUI } from './ui/PassiveTreeUI';
+import { MobileControls } from './ui/MobileControls';
 
 interface Projectile3D {
   id: number;
@@ -105,6 +106,7 @@ class PathOfCorgiGame {
 
   private hud: HUD;
   private passiveTreeUI: PassiveTreeUI;
+  private mobileControls: MobileControls;
 
   private state: GameState = 'menu';
   private selectedClass: ClassId = 'templar';
@@ -131,6 +133,10 @@ class PathOfCorgiGame {
 
     this.renderer3d = new DungeonRenderer(canvas);
     this.input = new Input(canvas);
+    this.mobileControls = new MobileControls(
+      document.getElementById('app') ?? document.body,
+      () => this.audio.unlock()
+    );
     this.player = new Player(this.selectedClass);
     this.dungeon = generateCampOrHideout(false);
 
@@ -182,6 +188,15 @@ class PathOfCorgiGame {
       },
       onToggleMute: () => {
         this.audio.toggleMute();
+      },
+      onToggleMobileMode: () => {
+        const on = this.mobileControls.toggle();
+        this.pushLog(
+          on
+            ? 'Mode Mobile / Tactile activé (joystick + visée auto)'
+            : 'Mode Mobile / Tactile désactivé',
+          'system'
+        );
       },
       onUseFlask: (idx) => this.triggerFlask(idx),
       onPickupLoot: (lootId) => this.pickupLootById(lootId),
@@ -475,9 +490,11 @@ class PathOfCorgiGame {
       this.renderer3d.render();
       this.renderHud();
       this.input.endFrame();
+      this.mobileControls.endFrame();
     } catch (err) {
       console.error('[Path of Corgi] Safe loop guard caught error:', err);
       this.input.endFrame();
+      this.mobileControls.endFrame();
     }
   }
 
@@ -530,15 +547,34 @@ class PathOfCorgiGame {
 
     const viewW = window.innerWidth;
     const viewH = window.innerHeight;
-    const aimPoint = this.renderer3d.screenToGround(
+    const isMobile = this.mobileControls.isEnabled();
+    const mouseAimPoint = this.renderer3d.screenToGround(
       this.input.mouseScreen.x,
       this.input.mouseScreen.y,
       viewW,
       viewH
     );
 
-    // Enemy Hover Raycast Targeting!
-    this.hoveredMonster = this.findHoveredMonster(aimPoint.x, aimPoint.z);
+    // Dual Movement: WASD/ZQSD + Virtual Mobile Thumbstick OR Click-to-Move PoE Mode!
+    const kbMove = this.input.getIsometricMoveVector();
+    const touchMove = this.mobileControls.getIsometricMoveVector();
+    const hasTouchMove = Math.hypot(touchMove.x, touchMove.z) > 0.05;
+    let moveVec = hasTouchMove ? touchMove : kbMove;
+    const hasDirectMove = Math.hypot(moveVec.x, moveVec.z) > 0.05;
+    if (hasDirectMove) {
+      this.clickMoveTarget = null;
+      this.clickAttackTarget = null;
+    }
+
+    // Enemy Targeting: Auto-Aim nearest enemy on Mobile Touch, Hover Raycast on Desktop!
+    let autoTarget: Monster | null = null;
+    if (isMobile) {
+      autoTarget = this.findNearestMonster(13.5);
+      this.hoveredMonster = autoTarget;
+    } else {
+      this.hoveredMonster = this.findHoveredMonster(mouseAimPoint.x, mouseAimPoint.z);
+    }
+
     if (this.hoveredMonster) {
       const col = this.hoveredMonster.isBoss
         ? 0xf43f5e
@@ -558,16 +594,10 @@ class PathOfCorgiGame {
       this.renderer3d.setHoverTarget(0, 0, 1, 0xffffff, false);
     }
 
-    // Dual Movement: WASD/ZQSD OR Click-to-Move PoE Mode!
-    let moveVec = this.input.getIsometricMoveVector();
-    const hasKeyboardMove = Math.hypot(moveVec.x, moveVec.z) > 0.05;
-    if (hasKeyboardMove) {
-      this.clickMoveTarget = null;
-      this.clickAttackTarget = null;
-    }
-
     let wantsLmbAttack = false;
-    if (this.controlMode === 'click') {
+    if (isMobile) {
+      wantsLmbAttack = this.mobileControls.isAttackHeld() || this.mobileControls.wasPressed('lmb');
+    } else if (this.controlMode === 'click') {
       if (this.input.isMouseDown(0)) {
         if (this.input.isShiftDown()) {
           this.clickMoveTarget = null;
@@ -577,9 +607,9 @@ class PathOfCorgiGame {
           this.clickMoveTarget = null;
         } else {
           this.clickAttackTarget = null;
-          this.clickMoveTarget = { x: aimPoint.x, z: aimPoint.z };
+          this.clickMoveTarget = { x: mouseAimPoint.x, z: mouseAimPoint.z };
           if (this.input.wasMousePressed(0)) {
-            this.renderer3d.showMoveMarker(aimPoint.x, aimPoint.z);
+            this.renderer3d.showMoveMarker(mouseAimPoint.x, mouseAimPoint.z);
           }
         }
       }
@@ -599,7 +629,7 @@ class PathOfCorgiGame {
             moveVec = { x: dx / dist, z: dz / dist };
           }
         }
-      } else if (this.clickMoveTarget && !hasKeyboardMove) {
+      } else if (this.clickMoveTarget && !hasDirectMove) {
         const dx = this.clickMoveTarget.x - this.player.x;
         const dz = this.clickMoveTarget.z - this.player.z;
         const dist = Math.hypot(dx, dz);
@@ -613,17 +643,35 @@ class PathOfCorgiGame {
       wantsLmbAttack = this.input.isMouseDown(0);
     }
 
-    const effectiveAim =
-      this.clickAttackTarget && !this.clickAttackTarget.dead
-        ? { x: this.clickAttackTarget.x, z: this.clickAttackTarget.z }
-        : aimPoint;
+    let effectiveAim: { x: number; z: number };
+    if (isMobile) {
+      if (autoTarget && !autoTarget.dead) {
+        effectiveAim = { x: autoTarget.x, z: autoTarget.z };
+      } else if (hasDirectMove) {
+        effectiveAim = { x: this.player.x + moveVec.x * 5, z: this.player.z + moveVec.z * 5 };
+      } else {
+        effectiveAim = {
+          x: this.player.x + Math.sin(this.player.facingAngle) * 5,
+          z: this.player.z + Math.cos(this.player.facingAngle) * 5,
+        };
+      }
+    } else {
+      effectiveAim =
+        this.clickAttackTarget && !this.clickAttackTarget.dead
+          ? { x: this.clickAttackTarget.x, z: this.clickAttackTarget.z }
+          : mouseAimPoint;
+    }
 
     this.player.update(dt, moveVec, effectiveAim, this.dungeon, this.time);
     revealFogOfWar(this.dungeon, this.player.x, this.player.z, 6);
 
-    const camX = this.player.x + Math.max(-2.0, Math.min(2.0, (aimPoint.x - this.player.x) * 0.12));
-    const camZ = this.player.z + Math.max(-2.0, Math.min(2.0, (aimPoint.z - this.player.z) * 0.12));
-    this.renderer3d.updateCamera(camX, camZ, dt);
+    const camOffsetX = isMobile
+      ? moveVec.x * 1.1
+      : Math.max(-2.0, Math.min(2.0, (mouseAimPoint.x - this.player.x) * 0.12));
+    const camOffsetZ = isMobile
+      ? moveVec.z * 1.1
+      : Math.max(-2.0, Math.min(2.0, (mouseAimPoint.z - this.player.z) * 0.12));
+    this.renderer3d.updateCamera(this.player.x + camOffsetX, this.player.z + camOffsetZ, dt);
 
     // Delayed Support-Gem Echo Repeats
     for (let i = this.echoes.length - 1; i >= 0; i--) {
@@ -645,18 +693,18 @@ class PathOfCorgiGame {
       if (wantsLmbAttack && this.player.cdLmb <= 0) {
         this.castSkillLmb(effectiveAim, 1.0, false);
       }
-      if (this.input.wasMousePressed(2) && this.player.cdRmb <= 0) {
+      if ((this.input.wasMousePressed(2) || this.mobileControls.wasPressed('rmb')) && this.player.cdRmb <= 0) {
         this.castSkillRmb(effectiveAim, 1.0, false);
       }
-      if (this.input.wasSkillEPressed() && this.player.cdE <= 0) {
+      if ((this.input.wasSkillEPressed() || this.mobileControls.wasPressed('e')) && this.player.cdE <= 0) {
         this.castSkillE(effectiveAim, 1.0, false);
       }
-      if (this.input.wasSkillRPressed() && this.player.cdR <= 0) {
+      if ((this.input.wasSkillRPressed() || this.mobileControls.wasPressed('r')) && this.player.cdR <= 0) {
         this.castSkillR(effectiveAim, 1.0, false);
       }
     }
 
-    if (this.input.wasDashPressed()) {
+    if (this.input.wasDashPressed() || this.mobileControls.wasPressed('space')) {
       if (this.player.startZoomies(moveVec)) {
         this.clickMoveTarget = null;
         this.audio.playZoomies();
@@ -669,8 +717,8 @@ class PathOfCorgiGame {
       }
     }
 
-    // Interact with nearest Loot OR World Event / Camp NPC via F!
-    if (this.input.wasPickupPressed()) {
+    // Interact with nearest Loot OR World Event / Camp NPC via F or Mobile Interact!
+    if (this.input.wasPickupPressed() || this.mobileControls.wasPressed('interact')) {
       const nearestEv = this.getNearestInteractableEvent(3.8);
       if (nearestEv) {
         this.triggerWorldEventById(nearestEv.id);
@@ -806,6 +854,20 @@ class PathOfCorgiGame {
     }
 
     this.renderer3d.updateVfx(dt, this.time);
+  }
+
+  private findNearestMonster(maxDist: number): Monster | null {
+    let best: Monster | null = null;
+    let bestD = maxDist;
+    for (const m of this.monsters) {
+      if (m.dead) continue;
+      const d = Math.hypot(m.x - this.player.x, m.z - this.player.z);
+      if (d < bestD) {
+        bestD = d;
+        best = m;
+      }
+    }
+    return best;
   }
 
   private findHoveredMonster(gx: number, gz: number): Monster | null {
@@ -1850,10 +1912,25 @@ class PathOfCorgiGame {
       });
     }
 
+    const nearestEvForMobile = this.getNearestInteractableEvent(4.0);
+    const interactLabel = nearestEvForMobile
+      ? nearestEvForMobile.label.replace(/\s*\[F\]/i, '')
+      : nearestLoot
+        ? 'Ramasser'
+        : null;
+
+    this.mobileControls.updateVisuals({
+      visible: this.state === 'playing',
+      isCamp: this.dungeon.isCamp,
+      player: this.player,
+      interactLabel,
+    });
+
     this.hud.render({
       state: this.state,
       selectedClass: this.selectedClass,
       controlMode: this.controlMode,
+      mobileMode: this.mobileControls.isEnabled(),
       player: this.player,
       dungeon: this.dungeon,
       boss,

@@ -53,6 +53,8 @@ export class PassiveTreeUI {
         </div>
         <div class="tree-top-actions">
           <div class="tree-points-pill">Points disponibles : <strong id="tree-points-val">${player.passivePoints}</strong></div>
+          <button class="hud-icon-btn" id="tree-zoom-out" title="Dézoomer">➖</button>
+          <button class="hud-icon-btn" id="tree-zoom-in" title="Zoomer">➕</button>
           <button class="hud-icon-btn" id="tree-center-btn">🎯 Centrer</button>
           <button class="btn-primary" id="tree-close-btn" style="padding:8px 18px;font-size:13px">Fermer (P)</button>
         </div>
@@ -70,6 +72,14 @@ export class PassiveTreeUI {
     this.pointsEl = wrap.querySelector('#tree-points-val');
 
     wrap.querySelector('#tree-close-btn')?.addEventListener('click', () => this.onClose());
+    wrap.querySelector('#tree-zoom-in')?.addEventListener('click', () => {
+      this.zoom = Math.min(1.5, this.zoom * 1.18);
+      this.draw();
+    });
+    wrap.querySelector('#tree-zoom-out')?.addEventListener('click', () => {
+      this.zoom = Math.max(0.42, this.zoom * 0.84);
+      this.draw();
+    });
     wrap.querySelector('#tree-center-btn')?.addEventListener('click', () => {
       this.panX = 0;
       this.panY = 0;
@@ -194,6 +204,83 @@ export class PassiveTreeUI {
       },
       { passive: false }
     );
+
+    // Touch pan, tap-to-allocate & 2-finger pinch zoom for Mobile!
+    let pinchDist = 0;
+    let touchMoved = false;
+    let lastTouchX = 0;
+    let lastTouchY = 0;
+
+    canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+          touchMoved = false;
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+          touchMoved = true;
+          pinchDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+        }
+      },
+      { passive: false }
+    );
+
+    canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1) {
+          const dx = e.touches[0].clientX - lastTouchX;
+          const dy = e.touches[0].clientY - lastTouchY;
+          if (Math.hypot(dx, dy) > 4) touchMoved = true;
+          this.panX += dx;
+          this.panY += dy;
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+          this.draw();
+        } else if (e.touches.length === 2) {
+          const nextDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          if (pinchDist > 0) {
+            this.zoom = Math.max(0.42, Math.min(1.5, this.zoom * (nextDist / pinchDist)));
+            this.draw();
+          }
+          pinchDist = nextDist;
+        }
+      },
+      { passive: false }
+    );
+
+    canvas.addEventListener('touchend', (e) => {
+      if (e.touches.length === 0 && !touchMoved && this.canvas && this.player) {
+        const rect = this.canvas.getBoundingClientRect();
+        const sx = lastTouchX - rect.left;
+        const sy = lastTouchY - rect.top;
+        const pt = this.screenToTree(sx, sy);
+        let found: PassiveNodeDef | null = null;
+        for (const n of PASSIVE_NODES) {
+          if (Math.hypot(pt.x - n.x, pt.y - n.y) <= this.nodeRadius(n) + 12) {
+            found = n;
+            break;
+          }
+        }
+        this.hoveredNode = found;
+        this.updateTooltip(found, sx, sy);
+        if (found && this.player.passivePoints > 0 && canAllocateNode(found.id, this.player.allocatedNodes)) {
+          this.onAllocate(found.id);
+          if (this.pointsEl) this.pointsEl.textContent = String(this.player.passivePoints);
+        }
+        this.draw();
+      }
+      if (e.touches.length < 2) pinchDist = 0;
+    });
   }
 
   private updateTooltip(node: PassiveNodeDef | null, sx: number, sy: number): void {
