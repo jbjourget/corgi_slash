@@ -6,416 +6,654 @@ export interface BiomeMaterialSet {
   wall: THREE.MeshStandardMaterial;
   wallCap: THREE.MeshStandardMaterial;
   hazard: THREE.MeshStandardMaterial;
-  hazardTexture: THREE.CanvasTexture;
+  hazardTexture: THREE.Texture;
+  hazardNormalTexture: THREE.Texture | null;
 }
 
 export interface SharedPropMaterials {
   carvedStone: THREE.MeshStandardMaterial;
   darkStone: THREE.MeshStandardMaterial;
+  mossyStone: THREE.MeshStandardMaterial;
+  brickAccent: THREE.MeshStandardMaterial;
   woodPlank: THREE.MeshStandardMaterial;
   darkWood: THREE.MeshStandardMaterial;
+  mudDirt: THREE.MeshStandardMaterial;
   bone: THREE.MeshStandardMaterial;
   ironMetal: THREE.MeshStandardMaterial;
 }
 
-function seededRand(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+const loader = new THREE.TextureLoader();
+const textureCache = new Map<string, THREE.Texture>();
+const BASE_TEX_URL = `${import.meta.env.BASE_URL}textures/`;
+
+let maxAnisotropy = 8;
+let waterEnvMap: THREE.Texture | null = null;
+const reflectiveMats: THREE.MeshStandardMaterial[] = [];
+
+export function setWaterEnvMap(envTex: THREE.Texture): void {
+  waterEnvMap = envTex;
+  for (const m of reflectiveMats) {
+    m.envMap = envTex;
+    m.needsUpdate = true;
+  }
 }
 
-function makePixelCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export function setTextureAnisotropy(maxAniso: number): void {
+  maxAnisotropy = Math.max(1, Math.min(8, maxAniso));
+  for (const tex of textureCache.values()) {
+    tex.anisotropy = maxAnisotropy;
+    tex.needsUpdate = true;
+  }
+}
+
+let fallbackDiffCanvas: HTMLCanvasElement | null = null;
+function getFallbackDiffCanvas(): HTMLCanvasElement {
+  if (fallbackDiffCanvas) return fallbackDiffCanvas;
   const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
+  c.width = 2;
+  c.height = 2;
   const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingEnabled = false;
-  return [c, ctx];
+  ctx.fillStyle = '#555260';
+  ctx.fillRect(0, 0, 2, 2);
+  fallbackDiffCanvas = c;
+  return c;
 }
 
-function toPixelTexture(
-  canvas: HTMLCanvasElement,
-  isColor: boolean,
-  repeat = 1
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapLinearFilter;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeat, repeat);
+function loadPbrMap(pack: string, kind: 'diff' | 'nor_gl' | 'arm' | 'rough', isColor: boolean): THREE.Texture {
+  const key = `${pack}/${kind}`;
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const url = `${BASE_TEX_URL}${pack}/${kind}.webp`;
+  const tex = loader.load(url);
   if (isColor) {
+    // Neutral fallback color while WebP streams in so geometry never flashes pitch black
+    (tex as THREE.Texture<unknown>).image = getFallbackDiffCanvas();
     tex.colorSpace = THREE.SRGBColorSpace;
   }
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = maxAnisotropy;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+interface PackConfig {
+  pack: string;
+  hasArm: boolean;
+  hasRough?: boolean;
+  tint?: number;
+  normalStrength?: number;
+  roughness?: number;
+  metalness?: number;
+  vertexColors?: boolean;
+  repeat?: number;
+}
+
+function createPolyHavenMaterial(cfg: PackConfig): THREE.MeshStandardMaterial {
+  const map = loadPbrMap(cfg.pack, 'diff', true);
+  const normalMap = loadPbrMap(cfg.pack, 'nor_gl', false);
+
+  if (cfg.repeat && cfg.repeat !== 1) {
+    map.repeat.set(cfg.repeat, cfg.repeat);
+    normalMap.repeat.set(cfg.repeat, cfg.repeat);
+  }
+
+  const params: THREE.MeshStandardMaterialParameters = {
+    color: cfg.tint ?? 0xffffff,
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(cfg.normalStrength ?? 1.35, cfg.normalStrength ?? 1.35),
+    roughness: cfg.roughness ?? 0.92,
+    metalness: cfg.metalness ?? 0.08,
+    vertexColors: cfg.vertexColors ?? true,
+  };
+
+  if (cfg.hasArm) {
+    const arm = loadPbrMap(cfg.pack, 'arm', false);
+    if (cfg.repeat && cfg.repeat !== 1) arm.repeat.set(cfg.repeat, cfg.repeat);
+    arm.channel = 0;
+    params.roughnessMap = arm;
+    params.metalnessMap = arm;
+    params.aoMap = arm;
+    params.aoMapIntensity = 0.65;
+  } else if (cfg.hasRough) {
+    const rough = loadPbrMap(cfg.pack, 'rough', false);
+    if (cfg.repeat && cfg.repeat !== 1) rough.repeat.set(cfg.repeat, cfg.repeat);
+    params.roughnessMap = rough;
+  }
+
+  return new THREE.MeshStandardMaterial(params);
+}
+
+/**
+ * Generates a tileable 256x256 organic wave normal map so dark dungeon water & swamp mire
+ * catch crisp specular reflections from torches, spells, and moonlight!
+ */
+function buildWaterRippleNormalMap(seed: number): THREE.CanvasTexture {
+  const size = 256;
+  const hField = new Float32Array(size * size);
+
+  // Seamless periodic multi-wave height field
+  const waves = [
+    { fx: 2, fy: 3, amp: 0.42, ph: seed * 0.7 },
+    { fx: 5, fy: -2, amp: 0.28, ph: seed * 1.3 },
+    { fx: -4, fy: 6, amp: 0.18, ph: seed * 2.1 },
+    { fx: 8, fy: 7, amp: 0.12, ph: seed * 3.7 },
+    { fx: -9, fy: -5, amp: 0.09, ph: seed * 5.2 },
+  ];
+
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    const ny = y / size;
+    for (let x = 0; x < size; x++) {
+      const nx = x / size;
+      let h = 0;
+      for (const w of waves) {
+        h += Math.sin((nx * w.fx + ny * w.fy) * twoPi + w.ph) * w.amp;
+      }
+      hField[y * size + x] = h;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const strength = 2.4;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dx = (hField[y * size + xp] - hField[y * size + xm]) * strength;
+      const dy = (hField[yp * size + x] - hField[ym * size + x]) * strength;
+      const len = Math.hypot(dx, dy, 1);
+      const nx = -dx / len;
+      const ny = -dy / len;
+      const nz = 1 / len;
+      const idx = (y * size + x) * 4;
+      img.data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      img.data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      img.data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function shadeHex(hex: number, delta: number): string {
-  const r = Math.max(0, Math.min(255, ((hex >> 16) & 255) + delta));
-  const g = Math.max(0, Math.min(255, ((hex >> 8) & 255) + delta));
-  const b = Math.max(0, Math.min(255, (hex & 255) + delta));
-  return `rgb(${r},${g},${b})`;
-}
-
 /**
- * Generates crisp 32x32 pixel-art flagstone PBR maps (albedo + bump + roughness)
- * with recessed mortar grooves, pixel grit, cracks, and optional damp/moss/ember accents.
+ * Subtle murky depth color texture for dark reflective dungeon water / swamp mire.
  */
-function buildFlagstonePBR(
-  baseHex: number,
-  mortarHex: number,
-  accentHex: number | null,
-  accentRate: number,
-  seed: number,
-  baseRoughness = 0.84
-): THREE.MeshStandardMaterial {
-  const size = 32;
-  const rand = seededRand(seed);
-  const [albedoC, aCtx] = makePixelCanvas(size);
-  const [bumpC, bCtx] = makePixelCanvas(size);
-  const [roughC, rCtx] = makePixelCanvas(size);
+function buildDarkWaterColorMap(baseRgb: [number, number, number], accentRgb: [number, number, number]): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const twoPi = Math.PI * 2;
 
-  // Fill stone base with subtle micro-pixel grain
   for (let y = 0; y < size; y++) {
+    const ny = y / size;
     for (let x = 0; x < size; x++) {
-      const jitter = Math.floor((rand() - 0.5) * 18);
-      aCtx.fillStyle = shadeHex(baseHex, jitter);
-      aCtx.fillRect(x, y, 1, 1);
-
-      const bVal = 175 + Math.floor((rand() - 0.5) * 32);
-      bCtx.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
-      bCtx.fillRect(x, y, 1, 1);
-
-      const rVal = Math.round(baseRoughness * 255) + Math.floor((rand() - 0.5) * 26);
-      const rc = Math.max(60, Math.min(250, rVal));
-      rCtx.fillStyle = `rgb(${rc},${rc},${rc})`;
-      rCtx.fillRect(x, y, 1, 1);
+      const nx = x / size;
+      const v =
+        0.5 +
+        0.24 * Math.sin((nx * 2 + ny * 3) * twoPi) +
+        0.16 * Math.cos((nx * 4 - ny * 2) * twoPi) +
+        0.1 * Math.sin((nx * 6 + ny * 5) * twoPi);
+      const t = Math.max(0, Math.min(1, v));
+      const idx = (y * size + x) * 4;
+      img.data[idx] = Math.round(baseRgb[0] + (accentRgb[0] - baseRgb[0]) * t);
+      img.data[idx + 1] = Math.round(baseRgb[1] + (accentRgb[1] - baseRgb[1]) * t);
+      img.data[idx + 2] = Math.round(baseRgb[2] + (accentRgb[2] - baseRgb[2]) * t);
+      img.data[idx + 3] = 255;
     }
   }
+  ctx.putImageData(img, 0, 0);
 
-  // Flagstone mortar grid (2x2 uneven gothic flagstones per tile!)
-  const drawMortarLine = (x: number, y: number, w: number, h: number) => {
-    aCtx.fillStyle = shadeHex(mortarHex, -6);
-    aCtx.fillRect(x, y, w, h);
-    bCtx.fillStyle = 'rgb(36,36,36)';
-    bCtx.fillRect(x, y, w, h);
-    rCtx.fillStyle = 'rgb(240,240,240)';
-    rCtx.fillRect(x, y, w, h);
-  };
-
-  drawMortarLine(0, 0, size, 1);
-  drawMortarLine(0, 15, size, 2);
-  drawMortarLine(0, 0, 1, size);
-  drawMortarLine(16, 0, 2, 16);
-  drawMortarLine(9, 16, 2, 16);
-
-  // Subtle top bevel highlight along stone edges
-  aCtx.fillStyle = 'rgba(255,255,255,0.08)';
-  aCtx.fillRect(1, 1, 15, 1);
-  aCtx.fillRect(18, 1, 14, 1);
-  aCtx.fillRect(1, 17, 8, 1);
-  aCtx.fillRect(11, 17, 21, 1);
-
-  // Pixel cracks
-  for (let c = 0; c < 3; c++) {
-    let cx = 3 + Math.floor(rand() * 25);
-    let cy = 3 + Math.floor(rand() * 25);
-    for (let s = 0; s < 5; s++) {
-      aCtx.fillStyle = shadeHex(mortarHex, -10);
-      aCtx.fillRect(cx, cy, 1, 1);
-      bCtx.fillStyle = 'rgb(50,50,50)';
-      bCtx.fillRect(cx, cy, 1, 1);
-      cx = Math.max(1, Math.min(30, cx + (rand() < 0.5 ? 1 : -1)));
-      cy = Math.max(1, Math.min(30, cy + (rand() < 0.5 ? 1 : 0)));
-    }
-  }
-
-  // Biome accents (damp puddles / swamp moss / abyssal ember fissures!)
-  if (accentHex !== null && accentRate > 0) {
-    const patches = Math.floor(accentRate * 14);
-    for (let p = 0; p < patches; p++) {
-      const px = 2 + Math.floor(rand() * 26);
-      const py = 2 + Math.floor(rand() * 26);
-      const pw = 2 + Math.floor(rand() * 3);
-      const ph = 2 + Math.floor(rand() * 3);
-      aCtx.fillStyle = shadeHex(accentHex, Math.floor((rand() - 0.5) * 16));
-      aCtx.fillRect(px, py, pw, ph);
-      // Damp moss or puddle gloss
-      rCtx.fillStyle = 'rgb(75,75,75)';
-      rCtx.fillRect(px, py, pw, ph);
-    }
-  }
-
-  return new THREE.MeshStandardMaterial({
-    map: toPixelTexture(albedoC, true),
-    bumpMap: toPixelTexture(bumpC, false),
-    bumpScale: 0.16,
-    roughnessMap: toPixelTexture(roughC, false),
-    roughness: 1.0,
-    metalness: 0.08,
-    vertexColors: true, // Used for Baked Per-Vertex Ambient Occlusion!
-    flatShading: true,
-  });
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
- * Generates coursed gothic masonry brick wall PBR maps (32x32).
+ * High-res 256x256 incandescent abyssal lava texture with cooling basalt crusts & glowing orange veins.
  */
-function buildMasonryWallPBR(
-  brickHex: number,
-  mortarHex: number,
-  mossHex: number | null,
-  seed: number
-): THREE.MeshStandardMaterial {
-  const size = 32;
-  const rand = seededRand(seed);
-  const [albedoC, aCtx] = makePixelCanvas(size);
-  const [bumpC, bCtx] = makePixelCanvas(size);
-
-  // Mortar background
-  aCtx.fillStyle = shadeHex(mortarHex, -4);
-  aCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = 'rgb(40,40,40)';
-  bCtx.fillRect(0, 0, size, size);
-
-  // 4 staggered brick courses
-  const rows = 4;
-  const rowH = size / rows;
-  for (let r = 0; r < rows; r++) {
-    const offset = (r % 2) * 8;
-    for (let c = -1; c < 3; c++) {
-      const bx = c * 16 + offset;
-      const by = r * rowH;
-      const bw = 15;
-      const bh = rowH - 1;
-      const tone = Math.floor((rand() - 0.5) * 20);
-
-      for (let py = by + 1; py < by + bh; py++) {
-        for (let px = bx + 1; px < bx + bw; px++) {
-          const wx = ((px % size) + size) % size;
-          const wy = ((py % size) + size) % size;
-          const grit = Math.floor((rand() - 0.5) * 14);
-          aCtx.fillStyle = shadeHex(brickHex, tone + grit);
-          aCtx.fillRect(wx, wy, 1, 1);
-
-          const bv = 180 + Math.floor((rand() - 0.5) * 30);
-          bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-          bCtx.fillRect(wx, wy, 1, 1);
-        }
-      }
-
-      // Top highlight edge of brick
-      aCtx.fillStyle = 'rgba(255,255,255,0.09)';
-      for (let px = bx + 1; px < bx + bw; px++) {
-        aCtx.fillRect(((px % size) + size) % size, by + 1, 1, 1);
-      }
-    }
-  }
-
-  if (mossHex !== null) {
-    for (let i = 0; i < 16; i++) {
-      const mx = Math.floor(rand() * 30);
-      const my = 18 + Math.floor(rand() * 13);
-      aCtx.fillStyle = shadeHex(mossHex, Math.floor((rand() - 0.5) * 14));
-      aCtx.fillRect(mx, my, 2, 2);
-    }
-  }
-
-  return new THREE.MeshStandardMaterial({
-    map: toPixelTexture(albedoC, true),
-    bumpMap: toPixelTexture(bumpC, false),
-    bumpScale: 0.22,
-    roughness: 0.88,
-    metalness: 0.08,
-    vertexColors: true,
-    flatShading: true,
-  });
-}
-
-/**
- * Generates animated shimmering water / toxic mire / molten lava hazard PBR texture.
- */
-function buildHazardMaterial(biome: BiomeId): {
+function buildMoltenLavaMaterial(): {
   mat: THREE.MeshStandardMaterial;
   tex: THREE.CanvasTexture;
+  normalTex: THREE.CanvasTexture;
 } {
-  const size = 32;
-  const rand = seededRand(biome === 'abyss' ? 999 : biome === 'wetlands' ? 777 : 555);
-  const [c, ctx] = makePixelCanvas(size);
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const twoPi = Math.PI * 2;
 
-  if (biome === 'abyss') {
-    // Glowing molten magma with dark floating obsidian crust chunks!
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const wave = Math.sin(x * 0.35 + y * 0.2) + Math.cos(y * 0.4 - x * 0.15);
-        if (wave > 0.7) ctx.fillStyle = '#fef08a';
-        else if (wave > -0.1) ctx.fillStyle = '#f97316';
-        else if (wave > -0.8) ctx.fillStyle = '#dc2626';
-        else ctx.fillStyle = '#291518';
-        ctx.fillRect(x, y, 1, 1);
+  for (let y = 0; y < size; y++) {
+    const ny = y / size;
+    for (let x = 0; x < size; x++) {
+      const nx = x / size;
+      const n1 = Math.sin((nx * 2 + ny * 1) * twoPi + Math.cos(ny * 3 * twoPi) * 1.4);
+      const n2 = Math.cos((nx * 3 - ny * 4) * twoPi + Math.sin(nx * 2 * twoPi) * 1.1);
+      const n3 = Math.sin((nx * 6 + ny * 5) * twoPi) * 0.45;
+      const ridge = 1 - Math.abs(n1 * 0.55 + n2 * 0.35 + n3 * 0.25);
+      const heat = Math.pow(Math.max(0, Math.min(1, ridge)), 2.2);
+
+      let r = 34;
+      let g = 18;
+      let b = 22;
+      if (heat > 0.78) {
+        r = 255;
+        g = 235;
+        b = 128;
+      } else if (heat > 0.52) {
+        const t = (heat - 0.52) / 0.26;
+        r = Math.round(230 + 25 * t);
+        g = Math.round(84 + 140 * t);
+        b = Math.round(18 + 60 * t);
+      } else if (heat > 0.3) {
+        const t = (heat - 0.3) / 0.22;
+        r = Math.round(62 + 165 * t);
+        g = Math.round(22 + 60 * t);
+        b = Math.round(20);
       }
-    }
-    const tex = toPixelTexture(c, true, 1);
-    return {
-      tex,
-      mat: new THREE.MeshStandardMaterial({
-        map: tex,
-        emissiveMap: tex,
-        emissive: new THREE.Color(0xff6b2b),
-        emissiveIntensity: 1.7,
-        roughness: 0.35,
-        metalness: 0.1,
-        vertexColors: true,
-      }),
-    };
-  }
-
-  const base = biome === 'wetlands' ? 0x1e4430 : 0x16303f;
-  const hi = biome === 'wetlands' ? 0x34d399 : 0x38bdf8;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const ripple = Math.sin(x * 0.45 + Math.sin(y * 0.35) * 2);
-      ctx.fillStyle = ripple > 0.72 && rand() < 0.55 ? shadeHex(hi, -30) : shadeHex(base, Math.floor((rand() - 0.5) * 14));
-      ctx.fillRect(x, y, 1, 1);
+      const idx = (y * size + x) * 4;
+      img.data[idx] = r;
+      img.data[idx + 1] = g;
+      img.data[idx + 2] = b;
+      img.data[idx + 3] = 255;
     }
   }
-  const tex = toPixelTexture(c, true, 1);
-  return {
-    tex,
-    mat: new THREE.MeshStandardMaterial({
-      map: tex,
-      emissive: new THREE.Color(biome === 'wetlands' ? 0x15803d : 0x0c4a6e),
-      emissiveIntensity: biome === 'wetlands' ? 0.5 : 0.35,
-      roughness: 0.14, // Wet reflective surface catching torchlight!
-      metalness: 0.48,
-      vertexColors: true,
-    }),
-  };
-}
+  ctx.putImageData(img, 0, 0);
 
-function buildWoodPlankMaterial(baseHex: number, seed: number): THREE.MeshStandardMaterial {
-  const size = 16;
-  const rand = seededRand(seed);
-  const [c, ctx] = makePixelCanvas(size);
-  const [b, bCtx] = makePixelCanvas(size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
 
-  for (let y = 0; y < size; y++) {
-    const isSeam = y % 4 === 0;
-    for (let x = 0; x < size; x++) {
-      const grain = Math.floor((rand() - 0.5) * 16);
-      ctx.fillStyle = isSeam ? shadeHex(baseHex, -34) : shadeHex(baseHex, grain);
-      ctx.fillRect(x, y, 1, 1);
-      const bv = isSeam ? 45 : 180 + grain;
-      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.fillRect(x, y, 1, 1);
-    }
-  }
+  const normalTex = buildWaterRippleNormalMap(91);
 
-  return new THREE.MeshStandardMaterial({
-    map: toPixelTexture(c, true),
-    bumpMap: toPixelTexture(b, false),
-    bumpScale: 0.14,
-    roughness: 0.85,
-    metalness: 0.05,
-    flatShading: true,
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissive: new THREE.Color(0xff5a18),
+    emissiveMap: tex,
+    emissiveIntensity: 2.1,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughness: 0.42,
+    metalness: 0.08,
+    vertexColors: true,
   });
+
+  return { mat, tex, normalTex };
 }
 
-function buildSpeckledMaterial(
-  baseHex: number,
-  seed: number,
-  roughness: number,
-  metalness: number
-): THREE.MeshStandardMaterial {
-  const size = 16;
-  const rand = seededRand(seed);
-  const [c, ctx] = makePixelCanvas(size);
-  const [b, bCtx] = makePixelCanvas(size);
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const g = Math.floor((rand() - 0.5) * 20);
-      ctx.fillStyle = shadeHex(baseHex, g);
-      ctx.fillRect(x, y, 1, 1);
-      const bv = 165 + g * 2;
-      bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-      bCtx.fillRect(x, y, 1, 1);
-    }
-  }
-
-  return new THREE.MeshStandardMaterial({
-    map: toPixelTexture(c, true),
-    bumpMap: toPixelTexture(b, false),
-    bumpScale: 0.12,
-    roughness,
-    metalness,
-    flatShading: true,
+function buildDarkReflectiveWaterMaterial(
+  baseRgb: [number, number, number],
+  accentRgb: [number, number, number],
+  emissiveHex: number,
+  emissiveIntensity: number,
+  seed: number
+): {
+  mat: THREE.MeshStandardMaterial;
+  tex: THREE.CanvasTexture;
+  normalTex: THREE.CanvasTexture;
+} {
+  const tex = buildDarkWaterColorMap(baseRgb, accentRgb);
+  const normalTex = buildWaterRippleNormalMap(seed);
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    normalMap: normalTex,
+    normalScale: new THREE.Vector2(0.3, 0.3),
+    roughness: 0.25,
+    metalness: 0.16,
+    envMap: waterEnvMap,
+    envMapIntensity: 0.34,
+    emissive: new THREE.Color(emissiveHex),
+    emissiveIntensity,
+    vertexColors: true,
   });
+  reflectiveMats.push(mat);
+  return { mat, tex, normalTex };
 }
 
-const biomeMatCache = new Map<BiomeId, BiomeMaterialSet>();
-let sharedPropsCache: SharedPropMaterials | null = null;
+const biomeCache = new Map<BiomeId, BiomeMaterialSet>();
 
 export function getBiomeMaterials(biome: BiomeId): BiomeMaterialSet {
-  const cached = biomeMatCache.get(biome);
+  const cached = biomeCache.get(biome);
   if (cached) return cached;
 
   let set: BiomeMaterialSet;
-  if (biome === 'crypt') {
-    const haz = buildHazardMaterial('crypt');
+
+  if (biome === 'camp') {
+    const water = buildDarkReflectiveWaterMaterial([14, 30, 42], [28, 56, 72], 0x0b2533, 0.22, 11);
     set = {
-      floor: buildFlagstonePBR(0x524d5c, 0x1e1a24, 0x2b3e4f, 0.35, 101, 0.78),
-      wall: buildMasonryWallPBR(0x454050, 0x191620, 0x2d3c30, 102),
-      wallCap: buildFlagstonePBR(0x3a3544, 0x16131c, null, 0, 103, 0.86),
-      hazard: haz.mat,
-      hazardTexture: haz.tex,
+      floor: createPolyHavenMaterial({
+        pack: 'cobblestone_floor_03',
+        hasArm: false,
+        hasRough: true,
+        tint: 0xbdaea0,
+        normalStrength: 1.4,
+        roughness: 0.9,
+        metalness: 0.06,
+      }),
+      wall: createPolyHavenMaterial({
+        pack: 'castle_brick_01',
+        hasArm: false,
+        hasRough: true,
+        tint: 0x9c8e80,
+        normalStrength: 1.5,
+        roughness: 0.94,
+        metalness: 0.05,
+      }),
+      wallCap: createPolyHavenMaterial({
+        pack: 'brick_wall_10',
+        hasArm: true,
+        tint: 0x867870,
+        normalStrength: 1.25,
+        roughness: 0.96,
+        metalness: 0.05,
+      }),
+      hazard: water.mat,
+      hazardTexture: water.tex,
+      hazardNormalTexture: water.normalTex,
+    };
+  } else if (biome === 'crypt') {
+    const water = buildDarkReflectiveWaterMaterial([12, 24, 30], [24, 46, 54], 0x0c242e, 0.26, 29);
+    set = {
+      floor: createPolyHavenMaterial({
+        pack: 'crypt_flagstones',
+        hasArm: true,
+        tint: 0xb6bdd0,
+        normalStrength: 1.55,
+        roughness: 0.88,
+        metalness: 0.1,
+      }),
+      wall: createPolyHavenMaterial({
+        pack: 'medieval_blocks_03',
+        hasArm: true,
+        tint: 0x9aa4bc,
+        normalStrength: 1.65,
+        roughness: 0.94,
+        metalness: 0.08,
+      }),
+      wallCap: createPolyHavenMaterial({
+        pack: 'cobblestone_floor_03',
+        hasArm: false,
+        hasRough: true,
+        tint: 0x747c90,
+        normalStrength: 1.25,
+        roughness: 0.95,
+        metalness: 0.06,
+      }),
+      hazard: water.mat,
+      hazardTexture: water.tex,
+      hazardNormalTexture: water.normalTex,
     };
   } else if (biome === 'wetlands') {
-    const haz = buildHazardMaterial('wetlands');
+    const mire = buildDarkReflectiveWaterMaterial([14, 30, 20], [28, 58, 36], 0x0e2a18, 0.28, 53);
     set = {
-      floor: buildFlagstonePBR(0x4f523e, 0x22261b, 0x355c34, 0.7, 201, 0.64),
-      wall: buildMasonryWallPBR(0x444c3c, 0x1c2118, 0x366434, 202),
-      wallCap: buildFlagstonePBR(0x3c4634, 0x181d15, 0x3b6e39, 0.5, 203, 0.82),
-      hazard: haz.mat,
-      hazardTexture: haz.tex,
-    };
-  } else if (biome === 'abyss') {
-    const haz = buildHazardMaterial('abyss');
-    set = {
-      floor: buildFlagstonePBR(0x473945, 0x1b121b, 0xb8371c, 0.32, 301, 0.8),
-      wall: buildMasonryWallPBR(0x3d2a38, 0x180f18, null, 302),
-      wallCap: buildFlagstonePBR(0x30212e, 0x140d14, 0x8f2419, 0.2, 303, 0.85),
-      hazard: haz.mat,
-      hazardTexture: haz.tex,
+      floor: createPolyHavenMaterial({
+        pack: 'brown_mud_leaves_01',
+        hasArm: true,
+        tint: 0xc2c8b0,
+        normalStrength: 1.6,
+        roughness: 0.86,
+        metalness: 0.06,
+      }),
+      wall: createPolyHavenMaterial({
+        pack: 'mossy_stone_wall',
+        hasArm: true,
+        tint: 0xb2bca8,
+        normalStrength: 1.65,
+        roughness: 0.94,
+        metalness: 0.05,
+      }),
+      wallCap: createPolyHavenMaterial({
+        pack: 'mossy_brick',
+        hasArm: true,
+        tint: 0x98a68e,
+        normalStrength: 1.35,
+        roughness: 0.95,
+        metalness: 0.05,
+      }),
+      hazard: mire.mat,
+      hazardTexture: mire.tex,
+      hazardNormalTexture: mire.normalTex,
     };
   } else {
-    // Camp / Hideout warm sanctuary stone
-    const haz = buildHazardMaterial('crypt');
+    // Abyssal Crucible
+    const lava = buildMoltenLavaMaterial();
     set = {
-      floor: buildFlagstonePBR(0x63594d, 0x29221c, 0x45583a, 0.25, 401, 0.78),
-      wall: buildMasonryWallPBR(0x52483e, 0x221c17, 0x3f5436, 402),
-      wallCap: buildFlagstonePBR(0x473f36, 0x1d1713, null, 0, 403, 0.84),
-      hazard: haz.mat,
-      hazardTexture: haz.tex,
+      floor: createPolyHavenMaterial({
+        pack: 'marble_rock_03',
+        hasArm: true,
+        tint: 0x806a78,
+        normalStrength: 1.75,
+        roughness: 0.84,
+        metalness: 0.16,
+      }),
+      wall: createPolyHavenMaterial({
+        pack: 'dark_rock',
+        hasArm: true,
+        tint: 0xb49cae,
+        normalStrength: 1.75,
+        roughness: 0.9,
+        metalness: 0.12,
+      }),
+      wallCap: createPolyHavenMaterial({
+        pack: 'rock_face',
+        hasArm: true,
+        tint: 0x825450,
+        normalStrength: 1.45,
+        roughness: 0.92,
+        metalness: 0.1,
+      }),
+      hazard: lava.mat,
+      hazardTexture: lava.tex,
+      hazardNormalTexture: lava.normalTex,
     };
   }
 
-  biomeMatCache.set(biome, set);
+  biomeCache.set(biome, set);
   return set;
 }
 
+const lazyPropCache: Partial<SharedPropMaterials> = {};
+let propProxy: SharedPropMaterials | null = null;
+
 export function getSharedPropMaterials(): SharedPropMaterials {
-  if (sharedPropsCache) return sharedPropsCache;
-  sharedPropsCache = {
-    carvedStone: buildSpeckledMaterial(0x635d6e, 501, 0.82, 0.12),
-    darkStone: buildSpeckledMaterial(0x3b3644, 502, 0.88, 0.1),
-    woodPlank: buildWoodPlankMaterial(0x704929, 503),
-    darkWood: buildWoodPlankMaterial(0x452b18, 504),
-    bone: buildSpeckledMaterial(0xdfd8c8, 505, 0.74, 0.08),
-    ironMetal: buildSpeckledMaterial(0x5c6675, 506, 0.38, 0.78),
+  if (propProxy) return propProxy;
+  propProxy = {
+    get carvedStone() {
+      return (lazyPropCache.carvedStone ??= createPolyHavenMaterial({
+        pack: 'medieval_blocks_03',
+        hasArm: true,
+        tint: 0xa2a8b8,
+        normalStrength: 1.45,
+        roughness: 0.9,
+        metalness: 0.08,
+        vertexColors: false,
+      }));
+    },
+    get darkStone() {
+      return (lazyPropCache.darkStone ??= createPolyHavenMaterial({
+        pack: 'dark_rock',
+        hasArm: true,
+        tint: 0xa494aa,
+        normalStrength: 1.55,
+        roughness: 0.86,
+        metalness: 0.14,
+        vertexColors: false,
+      }));
+    },
+    get mossyStone() {
+      return (lazyPropCache.mossyStone ??= createPolyHavenMaterial({
+        pack: 'mossy_stone_wall',
+        hasArm: true,
+        tint: 0xb4bea8,
+        normalStrength: 1.45,
+        roughness: 0.92,
+        metalness: 0.05,
+        vertexColors: false,
+      }));
+    },
+    get brickAccent() {
+      return (lazyPropCache.brickAccent ??= createPolyHavenMaterial({
+        pack: 'castle_brick_07',
+        hasArm: false,
+        hasRough: true,
+        tint: 0xaa9284,
+        normalStrength: 1.4,
+        roughness: 0.92,
+        metalness: 0.06,
+        vertexColors: false,
+      }));
+    },
+    get woodPlank() {
+      return (lazyPropCache.woodPlank ??= createPolyHavenMaterial({
+        pack: 'old_planks_02',
+        hasArm: false,
+        hasRough: true,
+        tint: 0xc2a88c,
+        normalStrength: 1.45,
+        roughness: 0.88,
+        metalness: 0.04,
+        vertexColors: false,
+      }));
+    },
+    get darkWood() {
+      return (lazyPropCache.darkWood ??= createPolyHavenMaterial({
+        pack: 'dark_wooden_planks',
+        hasArm: true,
+        tint: 0xaa9684,
+        normalStrength: 1.45,
+        roughness: 0.88,
+        metalness: 0.05,
+        vertexColors: false,
+      }));
+    },
+    get mudDirt() {
+      return (lazyPropCache.mudDirt ??= createPolyHavenMaterial({
+        pack: 'brown_mud_03',
+        hasArm: false,
+        tint: 0x968c80,
+        normalStrength: 1.4,
+        roughness: 0.92,
+        metalness: 0.04,
+        vertexColors: false,
+      }));
+    },
+    get bone() {
+      return (lazyPropCache.bone ??= new THREE.MeshStandardMaterial({
+        color: 0xddd4c2,
+        roughness: 0.72,
+        metalness: 0.04,
+      }));
+    },
+    get ironMetal() {
+      return (lazyPropCache.ironMetal ??= new THREE.MeshStandardMaterial({
+        color: 0x3b4252,
+        roughness: 0.36,
+        metalness: 0.84,
+      }));
+    },
   };
-  return sharedPropsCache;
+  return propProxy;
+}
+
+// Organic wet blood / ichor / scorch splatter texture (replaces flat squares!)
+let splatterAlphaTex: THREE.CanvasTexture | null = null;
+
+function getSplatterAlphaTexture(): THREE.CanvasTexture {
+  if (splatterAlphaTex) return splatterAlphaTex;
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size / 2;
+  const cy = size / 2;
+  // Irregular central splatter + radiating droplets
+  const blobs: Array<[number, number, number, number]> = [
+    [0, 0, 26, 0.92],
+    [-12, -8, 17, 0.88],
+    [14, 6, 15, 0.85],
+    [-6, 15, 13, 0.82],
+    [10, -14, 12, 0.82],
+    [-26, 4, 9, 0.78],
+    [28, -4, 8, 0.76],
+    [4, 29, 7, 0.75],
+    [-20, -24, 7, 0.74],
+    [26, 22, 6, 0.72],
+    [-34, -14, 5, 0.7],
+    [36, 10, 4.5, 0.68],
+    [-10, 38, 4.5, 0.65],
+    [22, -32, 4, 0.65],
+    [-38, 20, 3.8, 0.62],
+    [42, -18, 3.5, 0.6],
+    [-4, -40, 4, 0.62],
+  ];
+
+  for (const [dx, dy, r, a] of blobs) {
+    const grad = ctx.createRadialGradient(cx + dx, cy + dy, r * 0.2, cx + dx, cy + dy, r);
+    grad.addColorStop(0, `rgba(255,255,255,${a})`);
+    grad.addColorStop(0.75, `rgba(255,255,255,${a * 0.85})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx + dx, cy + dy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  splatterAlphaTex = new THREE.CanvasTexture(c);
+  splatterAlphaTex.needsUpdate = true;
+  return splatterAlphaTex;
+}
+
+const decalMatCache = new Map<number, THREE.MeshStandardMaterial>();
+
+export function getSplatterDecalMaterial(colorHex: number): THREE.MeshStandardMaterial {
+  const cached = decalMatCache.get(colorHex);
+  if (cached) return cached;
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    alphaMap: getSplatterAlphaTexture(),
+    transparent: true,
+    opacity: 0.82,
+    roughness: 0.2, // wet glossy fresh blood sheen!
+    metalness: 0.08,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  decalMatCache.set(colorHex, mat);
+  return mat;
 }

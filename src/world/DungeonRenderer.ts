@@ -3,10 +3,12 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { BiomeId } from '../types';
 import type { GeneratedDungeon, PropPlacement } from './DungeonGenerator';
 import { buildChunkedDungeonMeshes, type TerrainChunk } from './VoxelChunkMesher';
 import {
+  addTexturedBox,
   addVoxelBox,
   createBarrelClusterMesh,
   createBonePileMesh,
@@ -20,6 +22,12 @@ import {
   createStrongboxMesh,
   getVoxelMaterial,
 } from '../voxel/VoxelModels';
+import {
+  getSharedPropMaterials,
+  getSplatterDecalMaterial,
+  setTextureAnisotropy,
+  setWaterEnvMap,
+} from '../voxel/VoxelTextures';
 
 interface VoxelParticle {
   mesh: THREE.Mesh;
@@ -99,7 +107,8 @@ export class DungeonRenderer {
   private vfxGroup = new THREE.Group();
 
   private terrainChunks: TerrainChunk[] = [];
-  private hazardTexture: THREE.CanvasTexture | null = null;
+  private hazardTexture: THREE.Texture | null = null;
+  private hazardNormalTexture: THREE.Texture | null = null;
   private activeBiome: BiomeId = 'crypt';
   private weatherTimer = 0;
 
@@ -144,18 +153,27 @@ export class DungeonRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.32;
+    this.renderer.toneMappingExposure = 1.42;
+
+    // Max anisotropic filtering keeps Poly Haven PBR stone & normal maps razor-sharp at isometric angles
+    setTextureAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b0a10);
-    this.scene.fog = new THREE.FogExp2(0x0c0b12, 0.011);
+    this.scene.background = new THREE.Color(0x09080e);
+    this.scene.fog = new THREE.FogExp2(0x0a0910, 0.011);
+
+    // Apply PMREM environment reflections ONLY to dark water (keeps matte stone/walls 5x faster!)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    setWaterEnvMap(envRT.texture);
+    pmrem.dispose();
 
     this.camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 180);
 
-    this.ambientLight = new THREE.HemisphereLight(0xb2c2e8, 0x2f2838, 1.3);
+    this.ambientLight = new THREE.HemisphereLight(0xaec2eb, 0x2a2334, 1.35);
     this.scene.add(this.ambientLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xeef2ff, 1.42);
+    this.dirLight = new THREE.DirectionalLight(0xeef2ff, 1.65);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.width = 1024;
     this.dirLight.shadow.mapSize.height = 1024;
@@ -166,15 +184,16 @@ export class DungeonRenderer {
     this.dirLight.shadow.camera.right = sc;
     this.dirLight.shadow.camera.top = sc;
     this.dirLight.shadow.camera.bottom = -sc;
-    this.dirLight.shadow.bias = -0.001;
+    this.dirLight.shadow.bias = -0.0008;
+    this.dirLight.shadow.normalBias = 0.025;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    this.playerLight = new THREE.PointLight(0xffb85c, 4.0, 22, 1.25);
+    this.playerLight = new THREE.PointLight(0xffb85c, 4.6, 24, 1.25);
     this.scene.add(this.playerLight);
 
     for (let i = 0; i < 6; i++) {
-      const tl = new THREE.PointLight(0xff9436, 3.2, 14, 1.35);
+      const tl = new THREE.PointLight(0xff9436, 4.2, 16, 1.35);
       tl.position.set(0, -100, 0);
       this.scene.add(tl);
       this.torchLights.push(tl);
@@ -220,9 +239,9 @@ export class DungeonRenderer {
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.38, // tasteful glow strength
-      0.45, // radius
-      0.92 // high threshold so ONLY emissive torches/spells/crystals/loot bloom!
+      0.42, // warm glow on torches, spells, lava & loot beams
+      0.48,
+      0.9 // high threshold so ONLY emissive elements bloom!
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -373,6 +392,7 @@ export class DungeonRenderer {
     }
     this.terrainChunks = [];
     this.hazardTexture = null;
+    this.hazardNormalTexture = null;
 
     this.worldGroup.clear();
     this.torchFlames = [];
@@ -386,10 +406,11 @@ export class DungeonRenderer {
     this.activeBiome = biome;
     this.configureBiomeLighting(biome, dungeon.act.isHideout ?? false);
 
-    // 1. Chunked 16x16 Greedy Mesher + Pixel-Art PBR Textures + Baked Per-Vertex Ambient Occlusion
+    // 1. Chunked 16x16 Greedy Mesher + Poly Haven HD PBR Textures + Baked Per-Vertex Ambient Occlusion
     const built = buildChunkedDungeonMeshes(dungeon, 16);
     this.terrainChunks = built.chunks;
     this.hazardTexture = built.hazardTexture;
+    this.hazardNormalTexture = built.hazardNormalTexture;
     for (const chunk of this.terrainChunks) {
       this.worldGroup.add(chunk.group);
     }
@@ -429,104 +450,107 @@ export class DungeonRenderer {
   private configureBiomeLighting(biome: BiomeId, isHideout: boolean): void {
     const torchHex =
       biome === 'wetlands'
-        ? 0x86efac
+        ? 0xffa63d
         : biome === 'abyss'
-          ? 0xfb7185
+          ? 0xff6e4a
           : isHideout
             ? 0xc084fc
-            : 0xff9d42;
+            : 0xff9a38;
     for (const tl of this.torchLights) {
       tl.color.setHex(torchHex);
     }
 
     if (biome === 'camp') {
-      const bg = isHideout ? 0x100b18 : 0x120f0d;
+      const bg = isHideout ? 0x0e0916 : 0x0e0c0a;
       this.scene.background = new THREE.Color(bg);
       this.scene.fog = new THREE.FogExp2(bg, 0.008);
       this.ambientLight.color.setHex(isHideout ? 0xc4b5fd : 0xfde68a);
-      this.ambientLight.groundColor.setHex(0x2d241c);
-      this.ambientLight.intensity = 1.4;
+      this.ambientLight.groundColor.setHex(0x281f17);
+      this.ambientLight.intensity = 1.5;
       this.dirLight.color.setHex(0xfff4d6);
-      this.dirLight.intensity = 1.48;
-      this.playerLight.color.setHex(0xffc069);
+      this.dirLight.intensity = 1.75;
+      this.playerLight.color.setHex(0xffbe66);
     } else if (biome === 'crypt') {
-      this.scene.background = new THREE.Color(0x0c0b12);
-      this.scene.fog = new THREE.FogExp2(0x0c0b12, 0.011);
-      this.ambientLight.color.setHex(0xb2c2e8);
-      this.ambientLight.groundColor.setHex(0x2f2838);
-      this.ambientLight.intensity = 1.32;
-      this.dirLight.color.setHex(0xeef2ff);
-      this.dirLight.intensity = 1.45;
-      this.playerLight.color.setHex(0xffb85c);
+      this.scene.background = new THREE.Color(0x09080f);
+      this.scene.fog = new THREE.FogExp2(0x09080f, 0.011);
+      this.ambientLight.color.setHex(0x9cb4e4);
+      this.ambientLight.groundColor.setHex(0x231e2c);
+      this.ambientLight.intensity = 1.45;
+      this.dirLight.color.setHex(0xdbe7ff);
+      this.dirLight.intensity = 1.7;
+      this.playerLight.color.setHex(0xffad4d);
     } else if (biome === 'wetlands') {
-      this.scene.background = new THREE.Color(0x0d130f);
-      this.scene.fog = new THREE.FogExp2(0x0d130f, 0.012);
-      this.ambientLight.color.setHex(0xa8d6b4);
-      this.ambientLight.groundColor.setHex(0x253324);
-      this.ambientLight.intensity = 1.36;
-      this.dirLight.color.setHex(0xddf5e2);
-      this.dirLight.intensity = 1.4;
-      this.playerLight.color.setHex(0xfde047);
+      this.scene.background = new THREE.Color(0x0a100c);
+      this.scene.fog = new THREE.FogExp2(0x0a100c, 0.012);
+      this.ambientLight.color.setHex(0x9fd2aa);
+      this.ambientLight.groundColor.setHex(0x1f2b1e);
+      this.ambientLight.intensity = 1.5;
+      this.dirLight.color.setHex(0xd6f0dc);
+      this.dirLight.intensity = 1.65;
+      this.playerLight.color.setHex(0xffc966);
     } else {
-      this.scene.background = new THREE.Color(0x160a10);
-      this.scene.fog = new THREE.FogExp2(0x160a10, 0.011);
-      this.ambientLight.color.setHex(0xdf94b2);
-      this.ambientLight.groundColor.setHex(0x451a1f);
-      this.ambientLight.intensity = 1.3;
-      this.dirLight.color.setHex(0xffcdc0);
-      this.dirLight.intensity = 1.48;
-      this.playerLight.color.setHex(0xff9b54);
+      this.scene.background = new THREE.Color(0x14080d);
+      this.scene.fog = new THREE.FogExp2(0x14080d, 0.011);
+      this.ambientLight.color.setHex(0xe298b8);
+      this.ambientLight.groundColor.setHex(0x4a191c);
+      this.ambientLight.intensity = 1.55;
+      this.dirLight.color.setHex(0xffc4b0);
+      this.dirLight.intensity = 1.75;
+      this.playerLight.color.setHex(0xff8e47);
     }
   }
 
   private buildProp(p: PropPlacement, biome: BiomeId, isHideout: boolean): void {
+    const pm = getSharedPropMaterials();
     let g = new THREE.Group();
     g.position.set(p.x, 0, p.z);
     g.rotation.y = p.rotY;
     g.scale.setScalar(p.scale);
 
+    const stoneMain = biome === 'wetlands' ? pm.mossyStone : biome === 'abyss' ? pm.darkStone : pm.carvedStone;
+
     if (p.kind === 'pillar') {
-      addVoxelBox(g, 1.5, 0.4, 1.5, 0, 0.2, 0, 0x4b4656);
-      addVoxelBox(g, 1.15, 2.8, 1.15, 0, 1.8, 0, 0x5c5668);
-      addVoxelBox(g, 1.45, 0.35, 1.45, 0, 3.3, 0, 0x4b4656);
-      addVoxelBox(g, 0.3, 0.3, 1.2, 0, 2.0, 0, 0xf59e0b, 0xd97706, 1.2);
+      addTexturedBox(g, 1.54, 0.42, 1.54, 0, 0.21, 0, pm.darkStone);
+      addTexturedBox(g, 1.16, 2.8, 1.16, 0, 1.8, 0, stoneMain);
+      addTexturedBox(g, 1.48, 0.36, 1.48, 0, 3.3, 0, pm.darkStone);
+      addVoxelBox(g, 0.3, 0.3, 1.2, 0, 2.0, 0, 0xf59e0b, 0xd97706, 1.4);
     } else if (p.kind === 'sarcophagus') {
-      addVoxelBox(g, 1.25, 0.85, 2.1, 0, 0.42, 0, 0x4f4b57);
-      addVoxelBox(g, 1.38, 0.24, 2.22, 0, 0.94, 0, 0x625d6b);
-      addVoxelBox(g, 0.16, 0.12, 1.1, 0, 1.1, 0, 0x35313b);
-      addVoxelBox(g, 0.65, 0.12, 0.16, 0, 1.1, -0.25, 0x35313b);
+      addTexturedBox(g, 1.25, 0.85, 2.1, 0, 0.42, 0, stoneMain);
+      addTexturedBox(g, 1.38, 0.24, 2.22, 0, 0.94, 0, pm.carvedStone);
+      addTexturedBox(g, 0.16, 0.12, 1.1, 0, 1.1, 0, pm.darkStone);
+      addTexturedBox(g, 0.65, 0.12, 0.16, 0, 1.1, -0.25, pm.darkStone);
     } else if (p.kind === 'torch') {
-      addVoxelBox(g, 0.22, 1.55, 0.22, 0, 0.78, 0, 0x3f3734);
-      addVoxelBox(g, 0.44, 0.2, 0.44, 0, 1.6, 0, 0x574c45);
-      const flameColor = biome === 'wetlands' ? 0x4ade80 : 0xf97316;
-      const flame = addVoxelBox(g, 0.32, 0.44, 0.32, 0, 1.88, 0, 0xfef08a, flameColor, 2.4);
+      addTexturedBox(g, 0.22, 1.55, 0.22, 0, 0.78, 0, pm.ironMetal);
+      addTexturedBox(g, 0.44, 0.2, 0.44, 0, 1.6, 0, pm.ironMetal);
+      const flameColor = biome === 'wetlands' ? 0xf59e0b : 0xf97316;
+      const flame = addVoxelBox(g, 0.32, 0.44, 0.32, 0, 1.88, 0, 0xfef08a, flameColor, 2.6);
       this.torchFlames.push(flame);
       this.torchPositions.push({ x: p.x, z: p.z });
     } else if (p.kind === 'hut') {
-      addVoxelBox(g, 2.5, 1.8, 2.2, 0, 0.9, 0, 0x4a3423);
-      addVoxelBox(g, 0.75, 1.2, 0.2, 0, 0.6, 1.12, 0x140e0a);
-      addVoxelBox(g, 2.8, 0.45, 2.6, 0, 1.95, 0, 0x35402b);
-      addVoxelBox(g, 2.2, 0.45, 2.2, 0, 2.38, 0, 0x2b3622);
-      addVoxelBox(g, 1.4, 0.45, 1.6, 0, 2.8, 0, 0x242e1d);
+      addTexturedBox(g, 2.5, 1.8, 2.2, 0, 0.9, 0, pm.woodPlank);
+      addVoxelBox(g, 0.75, 1.2, 0.2, 0, 0.6, 1.12, 0x100c08);
+      addTexturedBox(g, 2.8, 0.45, 2.6, 0, 1.95, 0, pm.darkWood);
+      addTexturedBox(g, 2.2, 0.45, 2.2, 0, 2.38, 0, pm.darkWood);
+      addTexturedBox(g, 1.4, 0.45, 1.6, 0, 2.8, 0, pm.darkWood);
     } else if (p.kind === 'tree') {
-      addVoxelBox(g, 0.55, 2.4, 0.55, 0, 1.2, 0, 0x38281c);
-      addVoxelBox(g, 1.35, 0.32, 0.32, 0.45, 2.1, 0, 0x2e2117);
-      addVoxelBox(g, 0.32, 0.32, 1.25, -0.25, 2.3, 0.4, 0x2e2117);
-      addVoxelBox(g, 0.24, 0.85, 0.24, 0.95, 2.5, 0, 0x2e2117);
-      addVoxelBox(g, 0.24, 0.75, 0.24, -0.5, 2.65, -0.35, 0x2e2117);
+      addTexturedBox(g, 0.55, 2.4, 0.55, 0, 1.2, 0, pm.darkWood);
+      addTexturedBox(g, 1.35, 0.32, 0.32, 0.45, 2.1, 0, pm.darkWood);
+      addTexturedBox(g, 0.32, 0.32, 1.25, -0.25, 2.3, 0.4, pm.darkWood);
+      addTexturedBox(g, 0.24, 0.85, 0.24, 0.95, 2.5, 0, pm.darkWood);
+      addTexturedBox(g, 0.24, 0.75, 0.24, -0.5, 2.65, -0.35, pm.darkWood);
     } else if (p.kind === 'crystal') {
-      addVoxelBox(g, 0.65, 2.5, 0.65, 0, 1.25, 0, 0xf43f5e, 0xe11d48, 1.7, 0.2, 0.3);
-      addVoxelBox(g, 0.48, 1.7, 0.48, 0.55, 0.85, 0.25, 0xd946ef, 0xc026d3, 1.6, 0.2, 0.3);
-      addVoxelBox(g, 0.44, 1.35, 0.44, -0.48, 0.68, -0.22, 0xfb7185, 0xf43f5e, 1.8, 0.2, 0.3);
+      addVoxelBox(g, 0.65, 2.5, 0.65, 0, 1.25, 0, 0xf43f5e, 0xe11d48, 1.85, 0.16, 0.35);
+      addVoxelBox(g, 0.48, 1.7, 0.48, 0.55, 0.85, 0.25, 0xd946ef, 0xc026d3, 1.75, 0.16, 0.35);
+      addVoxelBox(g, 0.44, 1.35, 0.44, -0.48, 0.68, -0.22, 0xfb7185, 0xf43f5e, 1.95, 0.16, 0.35);
     } else if (p.kind === 'crate') {
-      addVoxelBox(g, 0.9, 0.85, 0.9, 0, 0.42, 0, 0x784b26);
-      addVoxelBox(g, 0.96, 0.14, 0.96, 0, 0.72, 0, 0x4b2e16);
-      addVoxelBox(g, 0.96, 0.14, 0.96, 0, 0.16, 0, 0x4b2e16);
+      addTexturedBox(g, 0.9, 0.85, 0.9, 0, 0.42, 0, pm.woodPlank);
+      addTexturedBox(g, 0.96, 0.14, 0.96, 0, 0.72, 0, pm.darkWood);
+      addTexturedBox(g, 0.96, 0.14, 0.96, 0, 0.16, 0, pm.darkWood);
       this.crates.push({ id: p.id ?? `crate-${this.crates.length}`, x: p.x, z: p.z, mesh: g, broken: false });
     } else if (p.kind === 'shrine') {
-      addVoxelBox(g, 1.2, 0.35, 1.2, 0, 0.18, 0, 0x44403c);
-      addVoxelBox(g, 0.55, 1.35, 0.55, 0, 1.02, 0, 0x57534e);
-      addVoxelBox(g, 0.42, 0.42, 0.42, 0, 2.0, 0, 0xfacc15, 0xf59e0b, 2.0);
+      addTexturedBox(g, 1.2, 0.35, 1.2, 0, 0.18, 0, pm.darkStone);
+      addTexturedBox(g, 0.55, 1.35, 0.55, 0, 1.02, 0, pm.carvedStone);
+      addVoxelBox(g, 0.42, 0.42, 0.42, 0, 2.0, 0, 0xfacc15, 0xf59e0b, 2.1);
       this.shrines.push({ id: p.id ?? 'shrine', x: p.x, z: p.z, mesh: g, used: false });
     } else if (p.kind === 'strongbox') {
       g = createStrongboxMesh();
@@ -596,9 +620,7 @@ export class DungeonRenderer {
       g.rotation.y = p.rotY;
       g.scale.setScalar(p.scale);
     } else if (p.kind === 'rubble') {
-      const tone =
-        biome === 'wetlands' ? 0x4c5442 : biome === 'abyss' ? 0x3b2a3e : biome === 'camp' ? 0x5c5347 : 0x514b5c;
-      g = createRubblePileMesh(tone);
+      g = createRubblePileMesh(biome === 'wetlands');
       g.position.set(p.x, 0, p.z);
       g.rotation.y = p.rotY;
       g.scale.setScalar(p.scale);
@@ -624,12 +646,13 @@ export class DungeonRenderer {
 
   public spawnEndPortal(x: number, z: number): void {
     if (this.portalGroup) return;
+    const pm = getSharedPropMaterials();
     const g = new THREE.Group();
     g.position.set(x, 0, z);
 
-    addVoxelBox(g, 0.45, 2.8, 0.45, -1.25, 1.4, 0, 0x3b3545);
-    addVoxelBox(g, 0.45, 2.8, 0.45, 1.25, 1.4, 0, 0x3b3545);
-    addVoxelBox(g, 3.1, 0.45, 0.55, 0, 2.9, 0, 0x524961);
+    addTexturedBox(g, 0.48, 2.8, 0.48, -1.25, 1.4, 0, pm.carvedStone);
+    addTexturedBox(g, 0.48, 2.8, 0.48, 1.25, 1.4, 0, pm.carvedStone);
+    addTexturedBox(g, 3.1, 0.48, 0.58, 0, 2.9, 0, pm.darkStone);
 
     const swirl = new THREE.Mesh(
       new THREE.PlaneGeometry(2.0, 2.5),
@@ -656,27 +679,22 @@ export class DungeonRenderer {
     this.vfxGroup.add(g);
   }
 
-  /** Persistent blood, toxic ichor, or scorch splatters on the dungeon floor (like image_2!) */
+  /** Persistent wet glossy blood, toxic ichor, or scorch splatters on the dungeon floor */
   public spawnGroundDecal(x: number, z: number, colorHex: number, size = 1.0): void {
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-    });
+    const mat = getSplatterDecalMaterial(colorHex);
     const mesh = new THREE.Mesh(DECAL_GEO, mat);
+    mesh.receiveShadow = true;
     mesh.rotation.x = -Math.PI / 2;
     mesh.rotation.z = Math.random() * Math.PI * 2;
-    const s = size * (0.7 + Math.random() * 0.65);
-    mesh.scale.set(s, s * (0.65 + Math.random() * 0.45), 1);
-    mesh.position.set(x + (Math.random() - 0.5) * 0.4, 0.045, z + (Math.random() - 0.5) * 0.4);
+    const s = size * (0.95 + Math.random() * 0.75);
+    mesh.scale.set(s, s * (0.8 + Math.random() * 0.35), 1);
+    mesh.position.set(x + (Math.random() - 0.5) * 0.35, 0.032, z + (Math.random() - 0.5) * 0.35);
     this.decalGroup.add(mesh);
     this.decals.push(mesh);
 
     if (this.decals.length > 140) {
       const oldest = this.decals.shift()!;
       this.decalGroup.remove(oldest);
-      (oldest.material as THREE.Material).dispose();
     }
   }
 
@@ -821,11 +839,16 @@ export class DungeonRenderer {
       ch.group.visible = dx * dx + dz * dz < cullDistSq;
     }
 
-    // 2. Animated scrolling water / mire / magma surface UVs
+    // 2. Animated scrolling water / mire / magma surface + reflective ripple normal map
     if (this.hazardTexture) {
-      const speed = this.activeBiome === 'abyss' ? 0.14 : 0.09;
+      const speed = this.activeBiome === 'abyss' ? 0.08 : 0.045;
       this.hazardTexture.offset.x = (this.hazardTexture.offset.x + dt * speed) % 1;
-      this.hazardTexture.offset.y = (this.hazardTexture.offset.y + dt * speed * 0.6) % 1;
+      this.hazardTexture.offset.y = (this.hazardTexture.offset.y + dt * speed * 0.65) % 1;
+    }
+    if (this.hazardNormalTexture) {
+      const nSpeed = this.activeBiome === 'abyss' ? 0.05 : 0.075;
+      this.hazardNormalTexture.offset.x = (this.hazardNormalTexture.offset.x - dt * nSpeed * 0.8) % 1;
+      this.hazardNormalTexture.offset.y = (this.hazardNormalTexture.offset.y + dt * nSpeed) % 1;
     }
 
     // 3. Subtle atmospheric biome weather particles (wetlands rain, abyss embers, crypt motes)
@@ -923,7 +946,7 @@ export class DungeonRenderer {
         const t = sorted[i];
         if (t && t.dSq < 460) {
           tl.position.set(t.x, 2.35, t.z);
-          tl.intensity = 3.2 + Math.sin(time * 12 + t.idx * 2.1) * 0.55;
+          tl.intensity = 4.4 + Math.sin(time * 12 + t.idx * 2.1) * 0.7;
         } else {
           tl.intensity = 0;
         }

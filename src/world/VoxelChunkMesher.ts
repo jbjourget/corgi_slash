@@ -23,8 +23,20 @@ function createBuilder(): QuadBuilder {
 }
 
 /**
- * Adds a quad with per-vertex Baked Ambient Occlusion (ao0..ao3) and
- * automatic diagonal flip so AO gradients interpolate smoothly with zero diamond artifacts!
+ * Smooth continuous 2D macro variation (multi-frequency trigonometric fBm)
+ * evaluated at world-space vertex positions (wx, wz) to break up texture tiling
+ * organically across big chambers with zero seams between neighboring quads.
+ */
+function macroShade(wx: number, wz: number): number {
+  const n1 = Math.sin(wx * 0.21 + wz * 0.14) * Math.cos(wz * 0.19 - wx * 0.11);
+  const n2 = Math.sin(wx * 0.43 - wz * 0.37 + 1.3) * 0.5;
+  const n3 = Math.cos((wx + wz) * 0.11 + 2.4) * 0.4;
+  return 0.94 + (n1 * 0.55 + n2 * 0.3 + n3 * 0.25) * 0.16;
+}
+
+/**
+ * Adds a quad with per-vertex Baked Ambient Occlusion + smooth macro-shading (c0..c3)
+ * and automatic diagonal flip so AO gradients interpolate smoothly with zero diamond artifacts.
  */
 function pushQuad(
   b: QuadBuilder,
@@ -37,25 +49,24 @@ function pushQuad(
   uv1: [number, number],
   uv2: [number, number],
   uv3: [number, number],
-  ao0: number,
-  ao1: number,
-  ao2: number,
-  ao3: number,
-  tint = 1.0
+  c0: number,
+  c1: number,
+  c2: number,
+  c3: number
 ): void {
   const base = b.positions.length / 3;
   b.positions.push(...v0, ...v1, ...v2, ...v3);
   b.normals.push(...normal, ...normal, ...normal, ...normal);
   b.uvs.push(...uv0, ...uv1, ...uv2, ...uv3);
 
-  const aos = [ao0, ao1, ao2, ao3];
-  for (const ao of aos) {
-    const shade = Math.max(0.28, Math.min(1.15, ao * tint));
-    b.colors.push(shade, shade, shade);
+  const shades = [c0, c1, c2, c3];
+  for (const s of shades) {
+    const clamped = Math.max(0.24, Math.min(1.16, s));
+    b.colors.push(clamped, clamped, clamped);
   }
 
-  // Flip quad diagonal based on AO values (standard Minecraft/voxel smooth AO rule!)
-  if (ao0 + ao2 > ao1 + ao3) {
+  // Flip quad diagonal based on brightness values (standard smooth voxel AO rule)
+  if (c0 + c2 > c1 + c3) {
     b.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   } else {
     b.indices.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
@@ -75,27 +86,38 @@ function finalizeGeometry(b: QuadBuilder): THREE.BufferGeometry | null {
 
 /**
  * Computes classic 3-neighbor Voxel Ambient Occlusion for a floor corner vertex.
- * Returns a shade multiplier between 0.44 (deep corner) and 1.0 (open floor).
+ * Returns a shade multiplier between 0.36 (deep corner) and 1.0 (open floor).
  */
 function calcCornerAO(side1: boolean, side2: boolean, corner: boolean): number {
-  if (side1 && side2) return 0.44;
+  if (side1 && side2) return 0.36;
   const occ = (side1 ? 1 : 0) + (side2 ? 1 : 0) + (corner ? 1 : 0);
-  if (occ === 2) return 0.58;
-  if (occ === 1) return 0.76;
+  if (occ === 2) return 0.52;
+  if (occ === 1) return 0.72;
   return 1.0;
 }
 
 /**
- * Splits a large procedural dungeon into 16x16 tile Chunks using Greedy Meshing
- * for flat uniform faces + Baked Per-Vertex Ambient Occlusion on floor & wall seams!
+ * Splits a large procedural dungeon into 16x16 tile Chunks using Greedy Meshing,
+ * seamless world-space Poly Haven PBR UVs, continuous macro anti-tiling variation,
+ * and Baked Per-Vertex Ambient Occlusion on floor & wall seams.
  */
 export function buildChunkedDungeonMeshes(
   dungeon: GeneratedDungeon,
   chunkTiles = 16
-): { chunks: TerrainChunk[]; hazardTexture: THREE.CanvasTexture } {
+): {
+  chunks: TerrainChunk[];
+  hazardTexture: THREE.Texture;
+  hazardNormalTexture: THREE.Texture | null;
+} {
   const gs = dungeon.gridSize;
   const ts = dungeon.tileSize;
   const mats = getBiomeMaterials(dungeon.act.biome);
+
+  // World-space UV scales tuned for Poly Haven 512x512 seamless PBR photos (eliminates grid tiling!)
+  const floorUvScale = dungeon.act.biome === 'wetlands' ? 0.14 : dungeon.act.biome === 'abyss' ? 0.15 : 0.19;
+  const wallUvH = 0.22;
+  const wallUvV = 0.26;
+  const hazardUvScale = 0.14;
 
   const getTile = (gx: number, gz: number): TileType => {
     if (gx < 0 || gz < 0 || gx >= gs || gz >= gs) return TileType.Void;
@@ -104,9 +126,8 @@ export function buildChunkedDungeonMeshes(
   const isWall = (gx: number, gz: number) => getTile(gx, gz) === TileType.Wall;
 
   const wallHeightAt = (gx: number, gz: number): number => {
-    // Organic stepped stone ruin height variation
     const hash = ((gx * 37 + gz * 19) ^ (gx * 7)) & 7;
-    return 2.0 + (hash % 4) * 0.42;
+    return 2.05 + (hash % 4) * 0.42;
   };
 
   const chunks: TerrainChunk[] = [];
@@ -124,7 +145,6 @@ export function buildChunkedDungeonMeshes(
       const wallCapB = createBuilder();
       const hazardB = createBuilder();
 
-      // Track visited floor tiles with uniform (open, AO=1) for Greedy Merging!
       const localW = endX - startX;
       const localH = endZ - startZ;
       const floorMerged = new Uint8Array(localW * localH);
@@ -132,7 +152,6 @@ export function buildChunkedDungeonMeshes(
 
       const lIdx = (gx: number, gz: number) => (gz - startZ) * localW + (gx - startX);
 
-      // Helper: true if tile has any adjacent wall (so it needs per-vertex AO rather than greedy merge)
       const hasAdjacentWall = (gx: number, gz: number): boolean => {
         for (let dz = -1; dz <= 1; dz++) {
           for (let dx = -1; dx <= 1; dx++) {
@@ -142,7 +161,7 @@ export function buildChunkedDungeonMeshes(
         return false;
       };
 
-      // 1. FLOOR PASS (Greedy Merge open tiles + Per-Vertex AO on border tiles + exposed curb edges over water/lava!)
+      // 1. FLOOR PASS (Greedy Merge up to 3x3 for smooth macro-shading + Per-Vertex AO on border tiles!)
       for (let gz = startZ; gz < endZ; gz++) {
         for (let gx = startX; gx < endX; gx++) {
           if (getTile(gx, gz) !== TileType.Floor) continue;
@@ -150,9 +169,9 @@ export function buildChunkedDungeonMeshes(
           if (floorMerged[li]) continue;
 
           if (!hasAdjacentWall(gx, gz)) {
-            // Greedy-merge maximal open rectangle!
             let rw = 1;
             while (
+              rw < 3 &&
               gx + rw < endX &&
               getTile(gx + rw, gz) === TileType.Floor &&
               !floorMerged[lIdx(gx + rw, gz)] &&
@@ -162,7 +181,7 @@ export function buildChunkedDungeonMeshes(
             }
             let rh = 1;
             let canGrow = true;
-            while (gz + rh < endZ && canGrow) {
+            while (rh < 3 && gz + rh < endZ && canGrow) {
               for (let dx = 0; dx < rw; dx++) {
                 if (
                   getTile(gx + dx, gz + rh) !== TileType.Floor ||
@@ -193,18 +212,16 @@ export function buildChunkedDungeonMeshes(
               [x1, 0, z0],
               [x0, 0, z0],
               [0, 1, 0],
-              [0, rh],
-              [rw, rh],
-              [rw, 0],
-              [0, 0],
-              1,
-              1,
-              1,
-              1,
-              1.0
+              [x0 * floorUvScale, z1 * floorUvScale],
+              [x1 * floorUvScale, z1 * floorUvScale],
+              [x1 * floorUvScale, z0 * floorUvScale],
+              [x0 * floorUvScale, z0 * floorUvScale],
+              macroShade(x0, z1),
+              macroShade(x1, z1),
+              macroShade(x1, z0),
+              macroShade(x0, z0)
             );
           } else {
-            // Single tile with rich Baked Per-Vertex Ambient Occlusion!
             floorMerged[li] = 1;
             const x0 = gx * ts;
             const x1 = (gx + 1) * ts;
@@ -216,10 +233,10 @@ export function buildChunkedDungeonMeshes(
             const wW = isWall(gx - 1, gz);
             const eW = isWall(gx + 1, gz);
 
-            const aoSW = calcCornerAO(sW, wW, isWall(gx - 1, gz + 1));
-            const aoSE = calcCornerAO(sW, eW, isWall(gx + 1, gz + 1));
-            const aoNE = calcCornerAO(nW, eW, isWall(gx + 1, gz - 1));
-            const aoNW = calcCornerAO(nW, wW, isWall(gx - 1, gz - 1));
+            const aoSW = calcCornerAO(sW, wW, isWall(gx - 1, gz + 1)) * macroShade(x0, z1);
+            const aoSE = calcCornerAO(sW, eW, isWall(gx + 1, gz + 1)) * macroShade(x1, z1);
+            const aoNE = calcCornerAO(nW, eW, isWall(gx + 1, gz - 1)) * macroShade(x1, z0);
+            const aoNW = calcCornerAO(nW, wW, isWall(gx - 1, gz - 1)) * macroShade(x0, z0);
 
             pushQuad(
               floorB,
@@ -228,24 +245,23 @@ export function buildChunkedDungeonMeshes(
               [x1, 0, z0],
               [x0, 0, z0],
               [0, 1, 0],
-              [0, 1],
-              [1, 1],
-              [1, 0],
-              [0, 0],
+              [x0 * floorUvScale, z1 * floorUvScale],
+              [x1 * floorUvScale, z1 * floorUvScale],
+              [x1 * floorUvScale, z0 * floorUvScale],
+              [x0 * floorUvScale, z0 * floorUvScale],
               aoSW,
               aoSE,
               aoNE,
-              aoNW,
-              1.0
+              aoNW
             );
           }
 
-          // Add recessed stone curb sides wherever Floor overhangs Hazard or Void!
+          // Recessed stone curb sides wherever Floor overhangs Hazard or Void
           const x0 = gx * ts;
           const x1 = (gx + 1) * ts;
           const z0 = gz * ts;
           const z1 = (gz + 1) * ts;
-          const drop = -0.62;
+          const drop = -0.68;
           if (getTile(gx, gz + 1) === TileType.Hazard || getTile(gx, gz + 1) === TileType.Void) {
             pushQuad(
               wallSideB,
@@ -254,14 +270,14 @@ export function buildChunkedDungeonMeshes(
               [x1, 0, z1],
               [x0, 0, z1],
               [0, 0, 1],
-              [0, 0],
-              [1, 0],
-              [1, 0.4],
-              [0, 0.4],
-              0.55,
-              0.55,
-              0.92,
-              0.92
+              [x0 * wallUvH, drop * wallUvV],
+              [x1 * wallUvH, drop * wallUvV],
+              [x1 * wallUvH, 0],
+              [x0 * wallUvH, 0],
+              0.42,
+              0.42,
+              0.88,
+              0.88
             );
           }
           if (getTile(gx + 1, gz) === TileType.Hazard || getTile(gx + 1, gz) === TileType.Void) {
@@ -272,20 +288,20 @@ export function buildChunkedDungeonMeshes(
               [x1, 0, z0],
               [x1, 0, z1],
               [1, 0, 0],
-              [0, 0],
-              [1, 0],
-              [1, 0.4],
-              [0, 0.4],
-              0.55,
-              0.55,
-              0.92,
-              0.92
+              [z1 * wallUvH, drop * wallUvV],
+              [z0 * wallUvH, drop * wallUvV],
+              [z0 * wallUvH, 0],
+              [z1 * wallUvH, 0],
+              0.42,
+              0.42,
+              0.88,
+              0.88
             );
           }
         }
       }
 
-      // 2. HAZARD PASS (Greedy-merged water / swamp mire / glowing magma sheets!)
+      // 2. HAZARD PASS (Greedy-merged dark reflective water / swamp mire / incandescent magma!)
       for (let gz = startZ; gz < endZ; gz++) {
         for (let gx = startX; gx < endX; gx++) {
           if (getTile(gx, gz) !== TileType.Hazard) continue;
@@ -324,7 +340,7 @@ export function buildChunkedDungeonMeshes(
           const x1 = (gx + rw) * ts;
           const z0 = gz * ts;
           const z1 = (gz + rh) * ts;
-          const hy = -0.42;
+          const hy = -0.38;
           pushQuad(
             hazardB,
             [x0, hy, z1],
@@ -332,19 +348,19 @@ export function buildChunkedDungeonMeshes(
             [x1, hy, z0],
             [x0, hy, z0],
             [0, 1, 0],
-            [0, rh],
-            [rw, rh],
-            [rw, 0],
-            [0, 0],
-            0.95,
-            0.95,
-            0.95,
-            0.95
+            [x0 * hazardUvScale, z1 * hazardUvScale],
+            [x1 * hazardUvScale, z1 * hazardUvScale],
+            [x1 * hazardUvScale, z0 * hazardUvScale],
+            [x0 * hazardUvScale, z0 * hazardUvScale],
+            0.96,
+            0.96,
+            0.96,
+            0.96
           );
         }
       }
 
-      // 3. WALL PASS (Face-culled stepped masonry walls with base Vertex AO!)
+      // 3. WALL PASS (Face-culled stepped masonry walls with seamless world UVs + base Vertex AO!)
       for (let gz = startZ; gz < endZ; gz++) {
         for (let gx = startX; gx < endX; gx++) {
           if (getTile(gx, gz) !== TileType.Wall) continue;
@@ -353,10 +369,8 @@ export function buildChunkedDungeonMeshes(
           const z0 = gz * ts;
           const z1 = (gz + 1) * ts;
           const h = wallHeightAt(gx, gz);
-          const vRepeat = h / ts;
 
           // Top cap face
-          const capTint = 0.88 + (((gx * 13 + gz * 7) & 3) * 0.06);
           pushQuad(
             wallCapB,
             [x0, h, z1],
@@ -364,21 +378,20 @@ export function buildChunkedDungeonMeshes(
             [x1, h, z0],
             [x0, h, z0],
             [0, 1, 0],
-            [0, 1],
-            [1, 1],
-            [1, 0],
-            [0, 0],
-            1,
-            1,
-            1,
-            1,
-            capTint
+            [x0 * floorUvScale, z1 * floorUvScale],
+            [x1 * floorUvScale, z1 * floorUvScale],
+            [x1 * floorUvScale, z0 * floorUvScale],
+            [x0 * floorUvScale, z0 * floorUvScale],
+            macroShade(x0, z1),
+            macroShade(x1, z1),
+            macroShade(x1, z0),
+            macroShade(x0, z0)
           );
 
-          // South face (+Z) — heavily visible to isometric camera!
+          // South face (+Z)
           const sH = isWall(gx, gz + 1) ? wallHeightAt(gx, gz + 1) : 0;
           if (sH < h) {
-            const baseAo = sH === 0 ? 0.56 : 0.78;
+            const baseAo = sH === 0 ? 0.44 : 0.72;
             pushQuad(
               wallSideB,
               [x0, sH, z1],
@@ -386,21 +399,21 @@ export function buildChunkedDungeonMeshes(
               [x1, h, z1],
               [x0, h, z1],
               [0, 0, 1],
-              [0, 0],
-              [1, 0],
-              [1, vRepeat],
-              [0, vRepeat],
-              baseAo,
-              baseAo,
-              1.0,
-              1.0
+              [x0 * wallUvH, sH * wallUvV],
+              [x1 * wallUvH, sH * wallUvV],
+              [x1 * wallUvH, h * wallUvV],
+              [x0 * wallUvH, h * wallUvV],
+              baseAo * macroShade(x0, z1),
+              baseAo * macroShade(x1, z1),
+              1.02 * macroShade(x1, z1),
+              1.02 * macroShade(x0, z1)
             );
           }
 
-          // East face (+X) — heavily visible to isometric camera!
+          // East face (+X)
           const eH = isWall(gx + 1, gz) ? wallHeightAt(gx + 1, gz) : 0;
           if (eH < h) {
-            const baseAo = eH === 0 ? 0.54 : 0.76;
+            const baseAo = eH === 0 ? 0.42 : 0.7;
             pushQuad(
               wallSideB,
               [x1, eH, z1],
@@ -408,18 +421,18 @@ export function buildChunkedDungeonMeshes(
               [x1, h, z0],
               [x1, h, z1],
               [1, 0, 0],
-              [0, 0],
-              [1, 0],
-              [1, vRepeat],
-              [0, vRepeat],
-              baseAo,
-              baseAo,
-              0.96,
-              0.96
+              [z1 * wallUvH, eH * wallUvV],
+              [z0 * wallUvH, eH * wallUvV],
+              [z0 * wallUvH, h * wallUvV],
+              [z1 * wallUvH, h * wallUvV],
+              baseAo * macroShade(x1, z1),
+              baseAo * macroShade(x1, z0),
+              0.96 * macroShade(x1, z0),
+              0.96 * macroShade(x1, z1)
             );
           }
 
-          // North face (-Z) & West face (-X) for shadow casting & inner corners
+          // North face (-Z) & West face (-X)
           const nH = isWall(gx, gz - 1) ? wallHeightAt(gx, gz - 1) : 0;
           if (nH < h) {
             pushQuad(
@@ -429,14 +442,14 @@ export function buildChunkedDungeonMeshes(
               [x0, h, z0],
               [x1, h, z0],
               [0, 0, -1],
-              [0, 0],
-              [1, 0],
-              [1, vRepeat],
-              [0, vRepeat],
-              0.55,
-              0.55,
-              0.9,
-              0.9
+              [x1 * wallUvH, nH * wallUvV],
+              [x0 * wallUvH, nH * wallUvV],
+              [x0 * wallUvH, h * wallUvV],
+              [x1 * wallUvH, h * wallUvV],
+              0.46,
+              0.46,
+              0.88,
+              0.88
             );
           }
 
@@ -449,14 +462,14 @@ export function buildChunkedDungeonMeshes(
               [x0, h, z1],
               [x0, h, z0],
               [-1, 0, 0],
-              [0, 0],
-              [1, 0],
-              [1, vRepeat],
-              [0, vRepeat],
-              0.55,
-              0.55,
-              0.9,
-              0.9
+              [z0 * wallUvH, wH * wallUvV],
+              [z1 * wallUvH, wH * wallUvV],
+              [z1 * wallUvH, h * wallUvV],
+              [z0 * wallUvH, h * wallUvV],
+              0.46,
+              0.46,
+              0.88,
+              0.88
             );
           }
         }
@@ -502,5 +515,5 @@ export function buildChunkedDungeonMeshes(
     }
   }
 
-  return { chunks, hazardTexture: mats.hazardTexture };
+  return { chunks, hazardTexture: mats.hazardTexture, hazardNormalTexture: mats.hazardNormalTexture };
 }

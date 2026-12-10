@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { MonsterKind, Rarity, WeaponKind } from '../types';
 import { RARITY_META } from '../types';
+import { getSharedPropMaterials } from './VoxelTextures';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -46,6 +47,25 @@ export function addVoxelBox(
     UNIT_BOX,
     getVoxelMaterial(color, emissive, emissiveIntensity, roughness, metalness)
   );
+  mesh.scale.set(w, h, d);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+export function addTexturedBox(
+  parent: THREE.Object3D,
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  material: THREE.Material
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(UNIT_BOX, material);
   mesh.scale.set(w, h, d);
   mesh.position.set(x, y, z);
   mesh.castShadow = true;
@@ -529,12 +549,12 @@ export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false, customCol
 
 export function createStrongboxMesh(): THREE.Group {
   const g = new THREE.Group();
-  // Ornate locked iron-and-gold chest
-  addVoxelBox(g, 1.35, 0.72, 0.92, 0, 0.36, 0, 0x3b2c22);
-  addVoxelBox(g, 1.42, 0.26, 0.98, 0, 0.82, 0, 0x523c2c);
+  const pm = getSharedPropMaterials();
+  // Ornate locked iron-and-gold chest with weathered wood planks
+  addTexturedBox(g, 1.35, 0.72, 0.92, 0, 0.36, 0, pm.darkWood);
+  addTexturedBox(g, 1.42, 0.26, 0.98, 0, 0.82, 0, pm.woodPlank);
   addVoxelBox(g, 1.44, 0.14, 1.0, 0, 0.68, 0, 0xeab308, 0xd97706, 0.6, 0.3, 0.8);
   addVoxelBox(g, 0.26, 0.3, 0.14, 0, 0.62, 0.48, 0xfacc15, 0xf59e0b, 1.5);
-  // Eerie purple ambush aura ring
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.25, 24),
     new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
@@ -564,11 +584,12 @@ export function createBreachMesh(): THREE.Group {
 
 export function createNpcBlacksmithMesh(): THREE.Group {
   const g = new THREE.Group();
-  // Anvil & glowing forge hearth
-  addVoxelBox(g, 1.1, 0.55, 0.65, 1.25, 0.28, 0.2, 0x334155, 0, 0, 0.4, 0.8);
-  addVoxelBox(g, 1.35, 0.2, 0.52, 1.25, 0.64, 0.2, 0x475569, 0, 0, 0.35, 0.85);
-  addVoxelBox(g, 0.9, 0.85, 0.85, -1.25, 0.42, -0.4, 0x44403c);
-  addVoxelBox(g, 0.6, 0.25, 0.6, -1.25, 0.9, -0.4, 0xf97316, 0xf97316, 2.0);
+  const pm = getSharedPropMaterials();
+  // Iron anvil & castle-brick glowing forge hearth
+  addTexturedBox(g, 1.1, 0.55, 0.65, 1.25, 0.28, 0.2, pm.ironMetal);
+  addTexturedBox(g, 1.35, 0.2, 0.52, 1.25, 0.64, 0.2, pm.ironMetal);
+  addTexturedBox(g, 0.92, 0.88, 0.92, -1.25, 0.44, -0.4, pm.brickAccent);
+  addVoxelBox(g, 0.6, 0.25, 0.6, -1.25, 0.92, -0.4, 0xf97316, 0xf97316, 2.0);
   // Forge-Toutou (Wise Blacksmith Corgi wearing leather apron & smith goggles!)
   addVoxelBox(g, 0.74, 0.58, 0.96, 0, 0.56, 0, 0xc26520);
   addVoxelBox(g, 0.78, 0.44, 0.55, 0, 0.52, 0.14, 0x451a03); // leather apron
@@ -582,11 +603,11 @@ export function createNpcBlacksmithMesh(): THREE.Group {
 
 export function createMapDeviceMesh(isHideout: boolean): THREE.Group {
   const g = new THREE.Group();
-  const baseCol = isHideout ? 0x3b2f4a : 0x3f3b45;
+  const pm = getSharedPropMaterials();
   const glowCol = isHideout ? 0xa855f7 : 0x38bdf8;
-  // Stepped circular-ish voxel dais
-  addVoxelBox(g, 2.8, 0.32, 2.8, 0, 0.16, 0, baseCol);
-  addVoxelBox(g, 2.1, 0.28, 2.1, 0, 0.42, 0, 0x524c5c);
+  // Stepped carved stone Atlas dais
+  addTexturedBox(g, 2.8, 0.32, 2.8, 0, 0.16, 0, isHideout ? pm.darkStone : pm.carvedStone);
+  addTexturedBox(g, 2.1, 0.28, 2.1, 0, 0.42, 0, pm.carvedStone);
   // 4 floating rune pylons
   const corners = [
     [-1.15, -1.15],
@@ -595,7 +616,7 @@ export function createMapDeviceMesh(isHideout: boolean): THREE.Group {
     [1.15, 1.15],
   ];
   for (const [cx, cz] of corners) {
-    addVoxelBox(g, 0.34, 1.5, 0.34, cx, 0.9, cz, 0x2c2735);
+    addTexturedBox(g, 0.34, 1.5, 0.34, cx, 0.9, cz, pm.darkStone);
     addVoxelBox(g, 0.26, 0.34, 0.26, cx, 1.85, cz, glowCol, glowCol, 2.0);
   }
   // Swirling central Atlas Core
@@ -613,60 +634,60 @@ export function createMapDeviceMesh(isHideout: boolean): THREE.Group {
 
 export function createCampfireMesh(): THREE.Group {
   const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    addVoxelBox(g, 0.42, 0.28, 0.42, Math.cos(a) * 0.85, 0.14, Math.sin(a) * 0.85, 0x57534e);
+    addTexturedBox(g, 0.44, 0.28, 0.44, Math.cos(a) * 0.85, 0.14, Math.sin(a) * 0.85, pm.carvedStone);
   }
-  addVoxelBox(g, 1.1, 0.22, 0.24, 0, 0.16, 0, 0x451a03);
-  addVoxelBox(g, 0.24, 0.22, 1.1, 0, 0.2, 0, 0x451a03);
+  addTexturedBox(g, 1.1, 0.22, 0.24, 0, 0.16, 0, pm.darkWood);
+  addTexturedBox(g, 0.24, 0.22, 1.1, 0, 0.2, 0, pm.darkWood);
   const f1 = addVoxelBox(g, 0.48, 0.72, 0.48, 0, 0.56, 0, 0xf97316, 0xf97316, 2.2);
   f1.name = 'campfire_flame';
   addVoxelBox(g, 0.28, 0.92, 0.28, 0, 0.72, 0, 0xfef08a, 0xfacc15, 2.5);
   return g;
 }
 
-/** Gothic voxel stone archway with iron portcullis teeth (inspired by image_2!) */
+/** Gothic stone archway with Poly Haven carved blocks & iron portcullis teeth */
 export function createGothicArchwayMesh(): THREE.Group {
   const g = new THREE.Group();
-  const stone = 0x524c5c;
-  const dark = 0x35303d;
-  // Twin stepped pillars
-  addVoxelBox(g, 0.85, 0.45, 0.95, -2.2, 0.22, 0, dark);
-  addVoxelBox(g, 0.85, 0.45, 0.95, 2.2, 0.22, 0, dark);
-  addVoxelBox(g, 0.65, 2.9, 0.75, -2.2, 1.8, 0, stone);
-  addVoxelBox(g, 0.65, 2.9, 0.75, 2.2, 1.8, 0, stone);
+  const pm = getSharedPropMaterials();
+  // Twin stepped carved stone pillars
+  addTexturedBox(g, 0.88, 0.45, 0.98, -2.2, 0.22, 0, pm.darkStone);
+  addTexturedBox(g, 0.88, 0.45, 0.98, 2.2, 0.22, 0, pm.darkStone);
+  addTexturedBox(g, 0.68, 2.9, 0.78, -2.2, 1.8, 0, pm.carvedStone);
+  addTexturedBox(g, 0.68, 2.9, 0.78, 2.2, 1.8, 0, pm.carvedStone);
   // Stepped gothic arch lintel
-  addVoxelBox(g, 1.1, 0.55, 0.85, -1.65, 3.45, 0, stone);
-  addVoxelBox(g, 1.1, 0.55, 0.85, 1.65, 3.45, 0, stone);
-  addVoxelBox(g, 2.9, 0.6, 0.9, 0, 3.85, 0, dark);
+  addTexturedBox(g, 1.12, 0.55, 0.88, -1.65, 3.45, 0, pm.carvedStone);
+  addTexturedBox(g, 1.12, 0.55, 0.88, 1.65, 3.45, 0, pm.carvedStone);
+  addTexturedBox(g, 2.95, 0.62, 0.92, 0, 3.85, 0, pm.darkStone);
   // Keystone & hanging iron portcullis bars
-  addVoxelBox(g, 0.55, 0.72, 0.98, 0, 3.9, 0, 0x6b6478);
+  addTexturedBox(g, 0.58, 0.74, 1.0, 0, 3.9, 0, pm.carvedStone);
   for (let x = -1.2; x <= 1.21; x += 0.6) {
-    addVoxelBox(g, 0.1, 0.72, 0.1, x, 3.25, 0, 0x262930, 0, 0, 0.4, 0.8);
+    addTexturedBox(g, 0.1, 0.72, 0.1, x, 3.25, 0, pm.ironMetal);
   }
   return g;
 }
 
-/** Scattered stone rubble & cracked masonry debris (non-blocking micro-voxel clutter!) */
-export function createRubblePileMesh(biomeTone: number): THREE.Group {
+/** Scattered stone rubble & cracked masonry debris with Poly Haven rock PBR */
+export function createRubblePileMesh(isMossy = false): THREE.Group {
   const g = new THREE.Group();
-  addVoxelBox(g, 0.48, 0.22, 0.42, -0.3, 0.11, 0.15, biomeTone);
-  addVoxelBox(g, 0.34, 0.18, 0.36, 0.25, 0.09, -0.18, biomeTone);
-  addVoxelBox(g, 0.26, 0.14, 0.24, 0.05, 0.24, 0.04, 0x6a6375);
-  addVoxelBox(g, 0.22, 0.12, 0.28, -0.52, 0.06, -0.25, 0x3b3545);
+  const pm = getSharedPropMaterials();
+  const mainMat = isMossy ? pm.mossyStone : pm.carvedStone;
+  addTexturedBox(g, 0.48, 0.22, 0.42, -0.3, 0.11, 0.15, mainMat);
+  addTexturedBox(g, 0.34, 0.18, 0.36, 0.25, 0.09, -0.18, mainMat);
+  addTexturedBox(g, 0.26, 0.14, 0.24, 0.05, 0.24, 0.04, pm.darkStone);
+  addTexturedBox(g, 0.22, 0.12, 0.28, -0.52, 0.06, -0.25, pm.darkStone);
   return g;
 }
 
-/** Scattered dungeon bones, ribcage & fallen skull (inspired by image_2!) */
+/** Scattered dungeon bones, ribcage & fallen skull */
 export function createBonePileMesh(): THREE.Group {
   const g = new THREE.Group();
   const bone = 0xe7e0d0;
   const shade = 0xb5ae9e;
-  // Fallen skull
   addVoxelBox(g, 0.32, 0.28, 0.32, 0.22, 0.14, 0.12, bone);
   addVoxelBox(g, 0.08, 0.08, 0.06, 0.16, 0.16, 0.28, 0x110e14);
   addVoxelBox(g, 0.08, 0.08, 0.06, 0.28, 0.16, 0.28, 0x110e14);
-  // Crossed femurs & ribs
   const b1 = addVoxelBox(g, 0.62, 0.1, 0.12, -0.22, 0.05, -0.14, shade);
   b1.rotation.y = 0.55;
   const b2 = addVoxelBox(g, 0.54, 0.1, 0.11, -0.1, 0.09, 0.26, bone);
@@ -675,25 +696,27 @@ export function createBonePileMesh(): THREE.Group {
   return g;
 }
 
-/** Iron-banded wooden barrel cluster (inspired by image_3!) */
+/** Iron-banded wooden barrel cluster using Poly Haven weathered planks */
 export function createBarrelClusterMesh(): THREE.Group {
   const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
   const makeBarrel = (bx: number, bz: number, h: number) => {
-    addVoxelBox(g, 0.62, h, 0.62, bx, h / 2, bz, 0x6b4423);
-    addVoxelBox(g, 0.66, 0.1, 0.66, bx, h * 0.25, bz, 0x334155, 0, 0, 0.4, 0.8);
-    addVoxelBox(g, 0.66, 0.1, 0.66, bx, h * 0.78, bz, 0x334155, 0, 0, 0.4, 0.8);
+    addTexturedBox(g, 0.62, h, 0.62, bx, h / 2, bz, pm.woodPlank);
+    addTexturedBox(g, 0.66, 0.1, 0.66, bx, h * 0.25, bz, pm.ironMetal);
+    addTexturedBox(g, 0.66, 0.1, 0.66, bx, h * 0.78, bz, pm.ironMetal);
   };
   makeBarrel(-0.32, 0, 0.88);
   makeBarrel(0.36, 0.22, 0.76);
   return g;
 }
 
-/** Carved Abyssal Obsidian Monolith with glowing runes (inspired by image_4!) */
+/** Carved Abyssal Obsidian Monolith using Poly Haven dark rock & glowing runes */
 export function createObsidianMonolithMesh(): THREE.Group {
   const g = new THREE.Group();
-  addVoxelBox(g, 1.35, 0.4, 1.35, 0, 0.2, 0, 0x261a2b);
-  addVoxelBox(g, 0.96, 3.1, 0.96, 0, 1.9, 0, 0x36243b);
-  addVoxelBox(g, 1.12, 0.25, 1.12, 0, 3.45, 0, 0x261a2b);
+  const pm = getSharedPropMaterials();
+  addTexturedBox(g, 1.35, 0.4, 1.35, 0, 0.2, 0, pm.darkStone);
+  addTexturedBox(g, 0.96, 3.1, 0.96, 0, 1.9, 0, pm.darkStone);
+  addTexturedBox(g, 1.12, 0.25, 1.12, 0, 3.45, 0, pm.darkStone);
   // Glowing vertical rune glyphs on all sides
   addVoxelBox(g, 0.18, 1.7, 1.02, 0, 1.95, 0, 0xf43f5e, 0xf43f5e, 1.9);
   addVoxelBox(g, 1.02, 0.18, 0.18, 0, 2.35, 0, 0xd946ef, 0xd946ef, 1.9);
