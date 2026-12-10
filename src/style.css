@@ -783,8 +783,11 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   pointer-events: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   z-index: 25;
 }
 
@@ -795,6 +798,11 @@ body,
   padding: 24px 28px;
   max-width: 920px;
   width: 100%;
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  margin: auto;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85);
 }
 
@@ -1454,16 +1462,19 @@ body.mobile-mode .flask-slot {
     padding: 5px 16px;
   }
 
-  .modal-card {
-    max-height: 92dvh;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    padding: 16px 14px;
-    width: min(760px, calc(100vw - 16px));
+  .modal-panel {
+    max-height: calc(100dvh - 12px);
+    padding: 12px 14px;
+    border-radius: 9px;
   }
 
-  .hero-title {
-    font-size: clamp(22px, 6vw, 36px);
+  .game-title {
+    font-size: clamp(18px, 4.5vw, 26px);
+    margin-bottom: 4px;
+  }
+
+  .game-sub {
+    display: none;
   }
 
   .controls-strip {
@@ -1476,6 +1487,7 @@ body.mobile-mode .flask-slot {
     bottom: 8px;
     left: 8px;
     width: auto;
+    touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -1491,6 +1503,72 @@ body.mobile-mode .flask-slot {
 
   .tree-title {
     font-size: 14px;
+  }
+}
+
+/* Landscape mobile (short viewport height <= 500px): fit entire class picker & Play buttons without clipping! */
+@media (max-height: 500px) {
+  .overlay-backdrop {
+    padding: 6px;
+  }
+
+  .modal-panel {
+    padding: 8px 12px;
+    max-height: calc(100dvh - 12px);
+  }
+
+  .game-title {
+    font-size: 18px;
+    margin-bottom: 6px;
+  }
+
+  .class-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .class-card {
+    padding: 7px 8px;
+    gap: 3px;
+  }
+
+  .class-name {
+    font-size: 11.5px;
+  }
+
+  .class-arch {
+    font-size: 9.5px;
+  }
+
+  .class-desc {
+    display: none;
+  }
+
+  .class-attrs {
+    font-size: 9.5px;
+    padding-top: 3px;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+
+  .mobile-joy-zone {
+    width: 132px;
+    height: 132px;
+  }
+
+  .mobile-joy-base {
+    width: 106px;
+    height: 106px;
+  }
+
+  .mobile-action-pad {
+    width: 186px;
+    height: 176px;
   }
 }
 

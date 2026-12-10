@@ -55,6 +55,7 @@ export interface HUDActions {
   onToggleTree: () => void;
   onToggleControlMode: () => void;
   onToggleMobileMode: () => void;
+  onToggleFullscreen: () => void;
   onToggleMute: () => void;
   onUseFlask: (idx: 0 | 1 | 2) => void;
   onPickupLoot: (lootId: string) => void;
@@ -73,6 +74,7 @@ export interface HUDState {
   selectedClass: ClassId;
   controlMode: ControlMode;
   mobileMode: boolean;
+  isFullscreen: boolean;
   player: Player;
   dungeon: GeneratedDungeon;
   boss: Monster | null;
@@ -194,6 +196,8 @@ export class HUD {
         this.actions.onToggleControlMode();
       } else if (act === 'mobile-mode') {
         this.actions.onToggleMobileMode();
+      } else if (act === 'fullscreen') {
+        this.actions.onToggleFullscreen();
       } else if (act === 'mute') {
         this.actions.onToggleMute();
       } else if (act === 'menu') {
@@ -501,6 +505,9 @@ export class HUD {
           <button id="btn-mobile-mode" class="hud-icon-btn" data-action="mobile-mode" title="Activer / désactiver le mode Tactile Mobile">
             ${ctx.mobileMode ? '📱 Tactile ON' : '📱 Tactile'}
           </button>
+          <button id="btn-fullscreen" class="hud-icon-btn" data-action="fullscreen" title="Basculer Plein écran">
+            ${ctx.isFullscreen ? '🗗 Quitter' : '⛶ Plein écran'}
+          </button>
           ${
             !ctx.dungeon.isCamp
               ? `<button id="btn-camp" class="hud-icon-btn" data-action="camp" title="Retourner au Camp / Hideout (B)">🏕️ Camp <span class="key-chip">B</span></button>`
@@ -675,7 +682,7 @@ export class HUD {
 
   private computeModalKey(ctx: HUDState): string {
     if (ctx.state === 'playing' || ctx.state === 'tree') return 'none';
-    if (ctx.state === 'menu') return `menu:${ctx.selectedClass}`;
+    if (ctx.state === 'menu') return `menu:${ctx.selectedClass}:${ctx.isFullscreen}`;
     if (ctx.state === 'inventory') {
       const p = ctx.player;
       const eqSig = Object.values(p.equipment).map((i) => i?.id ?? '-').join(',');
@@ -742,6 +749,7 @@ export class HUD {
             <div class="btn-row">
               <button id="btn-play" class="btn-primary" data-action="start-camp">🏕️ DÉMARRER AU CAMP</button>
               <button id="btn-play-fast" class="btn-secondary" data-action="start-dungeon">⚔️ DIRECT EN ACTE I</button>
+              <button id="btn-menu-fs" class="btn-secondary" data-action="fullscreen">${ctx.isFullscreen ? '🗗 QUITTER PLEIN ÉCRAN' : '⛶ PLEIN ÉCRAN'}</button>
             </div>
           </div>
         </div>

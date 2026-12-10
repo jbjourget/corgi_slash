@@ -198,6 +198,7 @@ class PathOfCorgiGame {
           'system'
         );
       },
+      onToggleFullscreen: () => this.toggleFullscreen(),
       onUseFlask: (idx) => this.triggerFlask(idx),
       onPickupLoot: (lootId) => this.pickupLootById(lootId),
       onTriggerEvent: (eventId) => this.triggerWorldEventById(eventId),
@@ -249,6 +250,10 @@ class PathOfCorgiGame {
 
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
+    document.addEventListener('fullscreenchange', () => {
+      this.handleResize();
+      this.hud.forceRefreshModal();
+    });
 
     this.loadCampWorld(false);
     this.lastTs = performance.now();
@@ -283,8 +288,37 @@ class PathOfCorgiGame {
     if (this.combatLog.length > 20) this.combatLog.shift();
   }
 
+  private isFullscreen(): boolean {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+  }
+
+  private toggleFullscreen(): void {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (this.isFullscreen()) {
+      const exit = document.exitFullscreen?.bind(document) ?? doc.webkitExitFullscreen?.bind(doc);
+      Promise.resolve(exit?.()).catch(() => {});
+    } else {
+      const req = root.requestFullscreen?.bind(root) ?? root.webkitRequestFullscreen?.bind(root);
+      Promise.resolve(req?.()).catch(() => {});
+    }
+  }
+
   private startNewRun(startInCamp: boolean): void {
     this.audio.unlock();
+    if (this.mobileControls.isEnabled() && !this.isFullscreen()) {
+      const root = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const req = root.requestFullscreen?.bind(root) ?? root.webkitRequestFullscreen?.bind(root);
+      Promise.resolve(req?.()).catch(() => {});
+    }
     this.closeTree();
     this.runStats = this.freshStats();
     this.combatLog = [];
@@ -1931,6 +1965,7 @@ class PathOfCorgiGame {
       selectedClass: this.selectedClass,
       controlMode: this.controlMode,
       mobileMode: this.mobileControls.isEnabled(),
+      isFullscreen: this.isFullscreen(),
       player: this.player,
       dungeon: this.dungeon,
       boss,
