@@ -983,16 +983,17 @@ class PathOfCorgiGame {
           this.audio.playLevelUp();
           this.renderer3d.spawnVoxelBurst(ev.x, 0.8, ev.z, 0xfacc15, 22, 7.5, 0.2);
           this.addFloatText(ev.x, 2.4, ev.z, 'COFFRE-FORT OUVERT !', '#fde047', 21);
-          this.pushLog('Coffre-Fort déverrouillé : pluie de trésors & Gemme de Support !', 'unique');
-          // Loot Fountain!
+          this.pushLog('Coffre-Fort déverrouillé : trésor obtenu !', 'unique');
+          // Focused quality reward instead of floor clutter
           const ilvl = this.currentAct <= 3 ? this.currentAct * 2 + 1 : 7 + this.atlasTier * 2;
-          this.spawnGroundEquipment(ev.x, ev.z, generateEquipmentItem(ilvl, 'rare', this.player.classDef.weaponKind));
           this.spawnGroundEquipment(
-            ev.x + 1.2,
-            ev.z - 0.8,
-            generateEquipmentItem(ilvl, Math.random() < 0.35 ? 'unique' : 'rare', this.player.classDef.weaponKind)
+            ev.x,
+            ev.z,
+            generateEquipmentItem(ilvl, Math.random() < 0.3 ? 'unique' : 'rare', this.player.classDef.weaponKind)
           );
-          this.spawnSupportGemDrop(ev.x - 1.1, ev.z + 0.6, rollRandomSupportGem(Math.max(1, Math.floor(this.player.level / 2))));
+          if (Math.random() < 0.35) {
+            this.spawnSupportGemDrop(ev.x - 1.0, ev.z + 0.6, rollRandomSupportGem(Math.max(1, Math.floor(this.player.level / 2))));
+          }
           this.player.gold += 55;
         }
       } else if (ev.kind === 'breach') {
@@ -1009,9 +1010,15 @@ class PathOfCorgiGame {
           this.runStats.eventsCleared++;
           this.audio.playLootDrop('unique');
           this.addFloatText(ev.x, 2.4, ev.z, 'BRÈCHE REFERMÉE !', '#e879f9', 20);
-          this.pushLog('Brèche refermée : Gemme de Support & Orbe du Chaos obtenus !', 'gem');
-          this.spawnSupportGemDrop(ev.x, ev.z, rollRandomSupportGem(Math.max(1, Math.floor(this.player.level / 2))));
-          this.spawnChaosOrbDrop(ev.x + 1.0, ev.z);
+          const gotGem = Math.random() < 0.4;
+          const gotChaos = Math.random() < 0.4;
+          if (gotGem) {
+            this.spawnSupportGemDrop(ev.x, ev.z, rollRandomSupportGem(Math.max(1, Math.floor(this.player.level / 2))));
+          }
+          if (gotChaos || !gotGem) {
+            this.spawnChaosOrbDrop(ev.x + (gotGem ? 1.0 : 0), ev.z);
+          }
+          this.pushLog('Brèche refermée : récompense du Néant obtenue !', 'gem');
         }
       }
     }
@@ -1701,26 +1708,33 @@ class PathOfCorgiGame {
   private rollLootDrop(x: number, z: number, source: 'normal' | 'magic' | 'rare' | 'boss' | 'crate'): void {
     const ilvl = this.currentAct <= 3 ? this.currentAct * 2 : 6 + this.atlasTier * 2;
     const dropChance =
-      source === 'boss' ? 1.0 : source === 'rare' ? 0.95 : source === 'magic' ? 0.42 : source === 'crate' ? 0.55 : 0.16;
+      source === 'boss' ? 1.0 : source === 'rare' ? 0.25 : source === 'magic' ? 0.08 : source === 'crate' ? 0.06 : 0.03;
 
     if (Math.random() < dropChance) {
       const minRarity =
-        source === 'boss' ? 'unique' : source === 'rare' ? 'rare' : source === 'magic' ? 'magic' : undefined;
+        source === 'boss'
+          ? Math.random() < 0.55
+            ? 'unique'
+            : 'rare'
+          : source === 'rare'
+            ? 'rare'
+            : source === 'magic'
+              ? 'magic'
+              : undefined;
       const item = generateEquipmentItem(ilvl, minRarity, this.player.classDef.weaponKind);
       this.spawnGroundEquipment(x, z, item);
-      if (source === 'boss') {
-        this.spawnGroundEquipment(x + 1.4, z + 0.8, generateEquipmentItem(ilvl + 1, 'rare', this.player.classDef.weaponKind));
-      }
     }
 
-    // Support Gem Drops!
-    const gemChance = source === 'boss' ? 1.0 : source === 'rare' ? 0.32 : source === 'crate' ? 0.12 : 0.03;
+    // Support Gem Drops (rare & exciting)
+    const gemChance =
+      source === 'boss' ? 0.45 : source === 'rare' ? 0.06 : source === 'magic' ? 0.01 : source === 'crate' ? 0.01 : 0.004;
     if (Math.random() < gemChance) {
       this.spawnSupportGemDrop(x - 0.9, z + 0.7, rollRandomSupportGem(Math.max(1, Math.floor(this.player.level / 2))));
     }
 
-    // Chaos Orb Drops!
-    const chaosChance = source === 'boss' ? 1.0 : source === 'rare' ? 0.32 : source === 'crate' ? 0.18 : 0.035;
+    // Chaos Orb Drops (rare & exciting)
+    const chaosChance =
+      source === 'boss' ? 0.45 : source === 'rare' ? 0.06 : source === 'magic' ? 0.01 : source === 'crate' ? 0.015 : 0.005;
     if (Math.random() < chaosChance) {
       this.spawnChaosOrbDrop(x + 0.8, z - 0.7);
     }
@@ -1904,7 +1918,7 @@ class PathOfCorgiGame {
     const lootViews: GroundLootView[] = [];
     for (const l of this.groundLoot) {
       const dist = Math.hypot(l.x - this.player.x, l.z - this.player.z);
-      if (dist > 15) continue;
+      if (dist > 10) continue;
       const proj = this.renderer3d.worldToScreen(l.x, 1.4, l.z, vw, vh);
       if (!proj.visible) continue;
       lootViews.push({
