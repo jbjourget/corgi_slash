@@ -2,10 +2,17 @@ export type GameState =
   | 'menu'
   | 'playing'
   | 'inventory'
+  | 'gems'
   | 'tree'
+  | 'vendor'
+  | 'mapdevice'
   | 'paused'
   | 'victory'
   | 'gameover';
+
+export type SceneMode = 'camp' | 'dungeon';
+
+export type ControlMode = 'wasd' | 'click';
 
 export type ClassId = 'marauder' | 'ranger' | 'sorcerer' | 'templar';
 
@@ -13,9 +20,11 @@ export type WeaponKind = 'greatsword' | 'warhammer' | 'bow' | 'staff';
 
 export type EquipSlot = 'weapon' | 'helmet' | 'armor' | 'collar' | 'ring' | 'boots';
 
+export type ActiveSkillSlot = 'lmb' | 'rmb' | 'e' | 'r';
+
 export type Rarity = 'common' | 'magic' | 'rare' | 'unique';
 
-export type BiomeId = 'crypt' | 'wetlands' | 'abyss';
+export type BiomeId = 'camp' | 'crypt' | 'wetlands' | 'abyss';
 
 export type MonsterKind =
   | 'skeleton'
@@ -27,6 +36,42 @@ export type MonsterKind =
   | 'boss_malakai'
   | 'boss_gorgath'
   | 'boss_malphor';
+
+export type SupportGemId =
+  | 'multi_proj'
+  | 'chain_lightning'
+  | 'increased_aoe'
+  | 'life_leech'
+  | 'added_lightning'
+  | 'echo_repeat'
+  | 'faster_attacks'
+  | 'brutality';
+
+export interface SupportGemDef {
+  id: SupportGemId;
+  name: string;
+  shortName: string;
+  color: string;
+  icon: string;
+  manaMult: number;
+  description: string;
+  damageMult?: number;
+  cooldownMult?: number;
+  aoeMult?: number;
+  extraProjectiles?: number;
+  chainCount?: number;
+  lifestealAdd?: number;
+  critAdd?: number;
+  knockbackMult?: number;
+  echoRepeat?: boolean;
+}
+
+export interface SupportGemItem {
+  instanceId: string;
+  gemId: SupportGemId;
+  name: string;
+  level: number;
+}
 
 export interface Vec2 {
   x: number;
@@ -73,8 +118,9 @@ export interface EquipmentItem {
 
 export interface GroundLoot {
   id: string;
-  kind: 'equipment' | 'chaos_orb' | 'gold';
+  kind: 'equipment' | 'chaos_orb' | 'support_gem' | 'gold';
   item?: EquipmentItem;
+  gem?: SupportGemItem;
   amount?: number;
   x: number;
   z: number;
@@ -110,6 +156,7 @@ export interface ClassDef {
   description: string;
   startNodeId: string;
   weaponKind: WeaponKind;
+  starterGem: SupportGemId;
   accentColor: string;
   helmetColor: number;
   armorColor: number;
@@ -157,7 +204,7 @@ export interface PassiveNodeDef {
   id: string;
   name: string;
   kind: PassiveNodeKind;
-  x: number; // tree canvas coords around (0, 0)
+  x: number;
   y: number;
   icon: string;
   accent: string;
@@ -190,7 +237,6 @@ export interface PlayerComputedStats {
   aoeScale: number;
   extraProjectiles: number;
   flaskGainMult: number;
-  // Keystones
   resoluteTechnique: boolean;
   mindOverMatter: boolean;
   bloodMagic: boolean;
@@ -200,7 +246,7 @@ export interface PlayerComputedStats {
 }
 
 export interface ActInfo {
-  actNumber: number; // 1, 2, 3, or 4+ (Atlas Endless)
+  actNumber: number; // 0 = Camp/Hideout, 1-3 = Campaign Acts, 4 = Atlas Endless
   title: string;
   subtitle: string;
   biome: BiomeId;
@@ -209,21 +255,25 @@ export interface ActInfo {
   bossSubtitle: string;
   atlasTier?: number;
   atlasMods?: string[];
+  isHideout?: boolean;
 }
 
 export interface CombatLogEntry {
   id: number;
   text: string;
-  tone: 'system' | 'loot' | 'rare' | 'unique' | 'combat' | 'quest';
+  tone: 'system' | 'loot' | 'rare' | 'unique' | 'combat' | 'quest' | 'gem';
 }
 
 export interface RunStats {
   actReached: number;
+  highestUnlockedAct: number;
+  hideoutUnlocked: boolean;
   atlasTierReached: number;
   damageDealt: number;
   enemiesKilled: number;
   elitesKilled: number;
   bossesKilled: number;
+  eventsCleared: number;
   critsLanded: number;
   lootFound: number;
   uniquesFound: number;

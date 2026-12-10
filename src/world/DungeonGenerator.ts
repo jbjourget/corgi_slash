@@ -19,12 +19,26 @@ export interface DungeonRoom {
 }
 
 export interface PropPlacement {
-  kind: 'pillar' | 'sarcophagus' | 'torch' | 'hut' | 'tree' | 'crystal' | 'crate' | 'shrine';
+  kind:
+    | 'pillar'
+    | 'sarcophagus'
+    | 'torch'
+    | 'hut'
+    | 'tree'
+    | 'crystal'
+    | 'crate'
+    | 'shrine'
+    | 'strongbox'
+    | 'breach'
+    | 'npc_vendor'
+    | 'map_device'
+    | 'campfire';
   x: number;
   z: number;
   rotY: number;
   scale: number;
   id?: string;
+  label?: string;
   solid?: boolean;
   radius?: number;
 }
@@ -39,6 +53,7 @@ export interface MonsterSpawnSpec {
 
 export interface GeneratedDungeon {
   act: ActInfo;
+  isCamp: boolean;
   gridSize: number;
   tileSize: number;
   tiles: Uint8Array;
@@ -67,6 +82,103 @@ const ATLAS_MOD_POOL = [
   'Monstres Enragés (+18% Vitesse) · +40% Rareté',
   'Brèche du Néant (Abominations) · +1 Orbe du Chaos garanti',
 ];
+
+export function generateCampOrHideout(isHideout: boolean): GeneratedDungeon {
+  const gridSize = 22;
+  const tileSize = 2.0;
+  const tiles = new Uint8Array(gridSize * gridSize);
+  const explored = new Uint8Array(gridSize * gridSize).fill(1); // Safe hub fully revealed!
+
+  const idx = (gx: number, gz: number) => gz * gridSize + gx;
+  // Open courtyard sanctuary (5..16)
+  for (let gz = 5; gz <= 16; gz++) {
+    for (let gx = 5; gx <= 16; gx++) {
+      tiles[idx(gx, gz)] = TileType.Floor;
+    }
+  }
+  // Stone perimeter walls & moat/lava accent
+  for (let gz = 4; gz <= 17; gz++) {
+    for (let gx = 4; gx <= 17; gx++) {
+      if (tiles[idx(gx, gz)] === TileType.Void) {
+        tiles[idx(gx, gz)] = (gx === 4 || gz === 4) ? TileType.Wall : TileType.Hazard;
+      }
+    }
+  }
+
+  const cx = 11 * tileSize;
+  const cz = 11 * tileSize;
+  const props: PropPlacement[] = [
+    // Warm central campfire / hearth
+    { kind: 'campfire', x: cx, z: cz, rotY: 0, scale: 1, solid: true, radius: 1.05 },
+    // Corner torches
+    { kind: 'torch', x: 6.5 * tileSize, z: 6.5 * tileSize, rotY: 0, scale: 1 },
+    { kind: 'torch', x: 15.5 * tileSize, z: 6.5 * tileSize, rotY: 0, scale: 1 },
+    { kind: 'torch', x: 6.5 * tileSize, z: 15.5 * tileSize, rotY: 0, scale: 1 },
+    { kind: 'torch', x: 15.5 * tileSize, z: 15.5 * tileSize, rotY: 0, scale: 1 },
+    // Blacksmith Vendor NPC (Forge-Toutou) on the left
+    {
+      kind: 'npc_vendor',
+      id: 'npc-vendor',
+      label: 'Forge-Toutou (Marchand & Respec)',
+      x: cx - 4.4,
+      z: cz - 1.2,
+      rotY: 0.55,
+      scale: 1,
+      solid: true,
+      radius: 1.25,
+    },
+    // Atlas Map Device / Campaign Portal near top-center so it is completely clear of the right HUD!
+    {
+      kind: 'map_device',
+      id: 'map-device',
+      label: isHideout ? "Dispositif de l'Atlas Infini" : 'Portail de Campagne (Actes)',
+      x: cx + 1.4,
+      z: cz - 4.4,
+      rotY: 0,
+      scale: 1,
+      solid: true,
+      radius: 1.5,
+    },
+  ];
+
+  if (isHideout) {
+    props.push(
+      { kind: 'crystal', x: 6.2 * tileSize, z: 11 * tileSize, rotY: 0.4, scale: 0.9, solid: true, radius: 0.9 },
+      { kind: 'pillar', x: 15.6 * tileSize, z: 11 * tileSize, rotY: 0, scale: 1, solid: true, radius: 0.9 }
+    );
+  } else {
+    props.push(
+      { kind: 'hut', x: 7 * tileSize, z: 14.5 * tileSize, rotY: 0.2, scale: 0.95, solid: true, radius: 1.3 },
+      { kind: 'tree', x: 15.2 * tileSize, z: 14.8 * tileSize, rotY: 1.1, scale: 0.95, solid: true, radius: 0.85 }
+    );
+  }
+
+  return {
+    act: {
+      actNumber: 0,
+      isHideout,
+      title: isHideout ? 'Repaire du Corgi (Hideout)' : 'Campement des Exilés',
+      subtitle: isHideout
+        ? "Votre sanctuaire personnel · Lancez une Carte de l'Atlas Infini ou forgez votre build"
+        : 'Zone sûre · Visitez Forge-Toutou ou ouvrez le Portail de Campagne',
+      biome: 'camp',
+      bossKind: 'boss_malakai',
+      bossName: '',
+      bossSubtitle: '',
+    },
+    isCamp: true,
+    gridSize,
+    tileSize,
+    tiles,
+    explored,
+    rooms: [{ id: 0, gx: 5, gz: 5, gw: 12, gh: 12, cx, cz, role: 'start' }],
+    startPos: { x: cx, z: cz + 4.4 },
+    bossPos: { x: cx + 5.2, z: cz - 3.6 },
+    portalPos: { x: cx + 5.2, z: cz - 3.6 },
+    props,
+    monsterSpawns: [],
+  };
+}
 
 export function getActInfo(actNumber: number, atlasTier = 0): ActInfo {
   if (actNumber === 1) {
@@ -307,10 +419,14 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
   let crateSeq = 1;
 
   const biomeEnemies: Record<BiomeId, MonsterKind[]> = {
+    camp: ['skeleton'],
     crypt: ['skeleton', 'zombie', 'cultist', 'golem'],
     wetlands: ['spider', 'zombie', 'skeleton', 'cultist', 'golem'],
     abyss: ['voidling', 'cultist', 'golem', 'skeleton'],
   };
+
+  let strongboxPlaced = false;
+  let breachPlaced = false;
 
   for (const room of rooms) {
     // Wall torches near north/west corners of each room
@@ -425,15 +541,40 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
           scale: 1,
         });
       }
-    } else if (room.role === 'combat' && Math.random() < 0.7) {
-      props.push({
-        kind: 'crate',
-        id: `crate-${crateSeq++}`,
-        x: (room.gx + 1.2) * tileSize,
-        z: (room.gz + room.gh - 1.3) * tileSize,
-        rotY: 0.2,
-        scale: 1,
-      });
+    } else if (room.role === 'combat') {
+      // Place exciting PoE Random Dungeon Events (Strongbox + Breach)!
+      if (!strongboxPlaced) {
+        strongboxPlaced = true;
+        props.push({
+          kind: 'strongbox',
+          id: `strongbox-${room.id}`,
+          label: "Coffre-Fort d'Arcaniste [F]",
+          x: room.cx,
+          z: room.cz,
+          rotY: 0,
+          scale: 1,
+        });
+      } else if (!breachPlaced) {
+        breachPlaced = true;
+        props.push({
+          kind: 'breach',
+          id: `breach-${room.id}`,
+          label: 'Brèche du Néant [F]',
+          x: room.cx,
+          z: room.cz,
+          rotY: 0,
+          scale: 1,
+        });
+      } else if (Math.random() < 0.7) {
+        props.push({
+          kind: 'crate',
+          id: `crate-${crateSeq++}`,
+          x: (room.gx + 1.2) * tileSize,
+          z: (room.gz + room.gh - 1.3) * tileSize,
+          rotY: 0.2,
+          scale: 1,
+        });
+      }
     }
 
     // Spawn tactical monster packs in Combat & Treasure rooms
@@ -444,7 +585,7 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
 
       for (let m = 0; m < packSize; m++) {
         const angle = (m / packSize) * Math.PI * 2 + Math.random() * 0.5;
-        const dist = 1.2 + Math.random() * Math.min(room.gw, room.gh) * 0.42;
+        const dist = 1.6 + Math.random() * Math.min(room.gw, room.gh) * 0.4;
         const mx = room.cx + Math.cos(angle) * dist;
         const mz = room.cz + Math.sin(angle) * dist;
 
@@ -482,7 +623,6 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
         rarity: 'boss',
         mods: ['Seigneur', 'Corrompu'],
       });
-      // 2 elite bodyguards
       const guardKind = biomeEnemies[act.biome][0];
       monsterSpawns.push({
         kind: guardKind,
@@ -503,6 +643,7 @@ export function generateDungeon(act: ActInfo): GeneratedDungeon {
 
   return {
     act,
+    isCamp: false,
     gridSize,
     tileSize,
     tiles,

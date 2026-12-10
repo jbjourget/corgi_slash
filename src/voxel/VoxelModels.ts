@@ -279,6 +279,7 @@ export function createCorgiRig(
 export interface MonsterVoxelRig {
   root: THREE.Group;
   body: THREE.Group;
+  weaponArm: THREE.Group;
   setHitFlash: (flashing: boolean) => void;
 }
 
@@ -288,7 +289,9 @@ export function createMonsterRig(
 ): MonsterVoxelRig {
   const root = new THREE.Group();
   const body = new THREE.Group();
+  const weaponArm = new THREE.Group();
   root.add(body);
+  body.add(weaponArm);
 
   const scale =
     rarity === 'boss' ? 1.0 : rarity === 'rare' ? 1.26 : rarity === 'magic' ? 1.12 : 1.0;
@@ -297,25 +300,23 @@ export function createMonsterRig(
   if (kind === 'skeleton') {
     const bone = 0xe7e2d5;
     const boneDark = 0xa8a29e;
-    // Legs
     addVoxelBox(body, 0.14, 0.52, 0.14, -0.16, 0.26, 0, boneDark);
     addVoxelBox(body, 0.14, 0.52, 0.14, 0.16, 0.26, 0, boneDark);
-    // Pelvis & Ribcage
     addVoxelBox(body, 0.44, 0.16, 0.24, 0, 0.56, 0, boneDark);
     addVoxelBox(body, 0.48, 0.46, 0.28, 0, 0.9, 0, bone);
     addVoxelBox(body, 0.36, 0.08, 0.3, 0, 0.86, 0.02, 0x1c1917);
     addVoxelBox(body, 0.36, 0.08, 0.3, 0, 1.0, 0.02, 0x1c1917);
-    // Skull + dark sockets
     addVoxelBox(body, 0.42, 0.42, 0.4, 0, 1.38, 0.02, bone);
     addVoxelBox(body, 0.1, 0.1, 0.08, -0.1, 1.4, 0.22, 0x0c0a09);
     addVoxelBox(body, 0.1, 0.1, 0.08, 0.1, 1.4, 0.22, 0x0c0a09);
-    addVoxelBox(body, 0.05, 0.05, 0.09, -0.1, 1.4, 0.23, 0xfef08a, 0xf59e0b, 1.2);
-    addVoxelBox(body, 0.05, 0.05, 0.09, 0.1, 1.4, 0.23, 0xfef08a, 0xf59e0b, 1.2);
-    // Arms + Rusted Voxel Axe (like image_2!)
+    addVoxelBox(body, 0.05, 0.05, 0.09, -0.1, 1.4, 0.23, 0xfef08a, 0xf59e0b, 1.4);
+    addVoxelBox(body, 0.05, 0.05, 0.09, 0.1, 1.4, 0.23, 0xfef08a, 0xf59e0b, 1.4);
     addVoxelBox(body, 0.13, 0.48, 0.13, -0.34, 0.9, 0.08, boneDark);
-    addVoxelBox(body, 0.13, 0.48, 0.13, 0.34, 0.9, 0.16, boneDark);
-    addVoxelBox(body, 0.08, 0.08, 0.72, 0.36, 0.78, 0.46, 0x573b22);
-    addVoxelBox(body, 0.26, 0.34, 0.14, 0.36, 0.82, 0.74, 0x78716c, 0, 0, 0.6, 0.6);
+    // Articulated right weapon arm + Rusted Voxel Battleaxe!
+    weaponArm.position.set(0.34, 1.02, 0.08);
+    addVoxelBox(weaponArm, 0.13, 0.46, 0.13, 0, -0.16, 0.08, boneDark);
+    addVoxelBox(weaponArm, 0.08, 0.08, 0.78, 0.02, -0.26, 0.42, 0x573b22);
+    addVoxelBox(weaponArm, 0.28, 0.36, 0.15, 0.02, -0.22, 0.74, 0x94a3b8, 0, 0, 0.45, 0.7);
   } else if (kind === 'zombie') {
     const flesh = 0x5c6852;
     const rot = 0x7f1d1d;
@@ -325,40 +326,35 @@ export function createMonsterRig(
     addVoxelBox(body, 0.62, 0.62, 0.4, 0, 0.82, 0.04, rags);
     addVoxelBox(body, 0.32, 0.26, 0.42, 0.1, 0.88, 0.06, rot);
     addVoxelBox(body, 0.46, 0.44, 0.44, 0, 1.32, 0.14, flesh);
-    addVoxelBox(body, 0.1, 0.08, 0.08, -0.12, 1.36, 0.36, 0xef4444, 0xef4444, 1.8);
-    addVoxelBox(body, 0.1, 0.08, 0.08, 0.12, 1.36, 0.36, 0xef4444, 0xef4444, 1.8);
-    // Outstretched clawing arms
-    addVoxelBox(body, 0.18, 0.18, 0.58, -0.38, 0.96, 0.32, flesh);
-    addVoxelBox(body, 0.18, 0.18, 0.58, 0.38, 0.92, 0.32, flesh);
+    addVoxelBox(body, 0.1, 0.08, 0.08, -0.12, 1.36, 0.36, 0xef4444, 0xef4444, 1.9);
+    addVoxelBox(body, 0.1, 0.08, 0.08, 0.12, 1.36, 0.36, 0xef4444, 0xef4444, 1.9);
+    weaponArm.position.set(0, 0.96, 0.14);
+    addVoxelBox(weaponArm, 0.18, 0.18, 0.58, -0.38, 0, 0.22, flesh);
+    addVoxelBox(weaponArm, 0.18, 0.18, 0.58, 0.38, -0.04, 0.22, flesh);
   } else if (kind === 'cultist') {
     const robe = 0x321c44;
     const trim = 0x9333ea;
     addVoxelBox(body, 0.64, 0.86, 0.56, 0, 0.44, 0, robe);
     addVoxelBox(body, 0.54, 0.38, 0.48, 0, 1.02, 0, robe);
-    // Hooded Cat Head + pointy ears
     addVoxelBox(body, 0.5, 0.46, 0.48, 0, 1.4, 0.04, robe);
     addVoxelBox(body, 0.14, 0.24, 0.14, -0.18, 1.72, 0.04, robe);
     addVoxelBox(body, 0.14, 0.24, 0.14, 0.18, 1.72, 0.04, robe);
     addVoxelBox(body, 0.34, 0.26, 0.1, 0, 1.36, 0.26, 0x09040d);
-    addVoxelBox(body, 0.09, 0.06, 0.08, -0.1, 1.38, 0.3, 0xfacc15, 0xfacc15, 1.6);
-    addVoxelBox(body, 0.09, 0.06, 0.08, 0.1, 1.38, 0.3, 0xfacc15, 0xfacc15, 1.6);
-    // Dark Staff with glowing violet orb
-    addVoxelBox(body, 0.1, 1.45, 0.1, 0.44, 0.78, 0.22, 0x44403c);
-    addVoxelBox(body, 0.24, 0.24, 0.24, 0.44, 1.56, 0.22, trim, 0xd946ef, 1.7);
+    addVoxelBox(body, 0.09, 0.06, 0.08, -0.1, 1.38, 0.3, 0xfacc15, 0xfacc15, 1.8);
+    addVoxelBox(body, 0.09, 0.06, 0.08, 0.1, 1.38, 0.3, 0xfacc15, 0xfacc15, 1.8);
+    weaponArm.position.set(0.44, 0.95, 0.22);
+    addVoxelBox(weaponArm, 0.1, 1.45, 0.1, 0, -0.15, 0, 0x44403c);
+    addVoxelBox(weaponArm, 0.26, 0.26, 0.26, 0, 0.62, 0, trim, 0xd946ef, 2.0);
   } else if (kind === 'spider') {
-    // Blighted Weaver Spider (inspired by image_3!)
     const chitin = 0x26222c;
     const toxic = 0x4ade80;
-    // Thorax + big glowing toxic abdomen
     addVoxelBox(body, 0.64, 0.36, 0.58, 0, 0.4, 0.22, chitin);
     addVoxelBox(body, 0.84, 0.56, 0.88, 0, 0.56, -0.46, 0x1e2b20);
-    addVoxelBox(body, 0.52, 0.26, 0.56, 0, 0.82, -0.46, toxic, toxic, 1.3);
-    // 4 glowing red spider eyes
-    addVoxelBox(body, 0.08, 0.08, 0.08, -0.16, 0.46, 0.52, 0xef4444, 0xef4444, 1.6);
-    addVoxelBox(body, 0.08, 0.08, 0.08, 0.16, 0.46, 0.52, 0xef4444, 0xef4444, 1.6);
-    addVoxelBox(body, 0.06, 0.06, 0.08, -0.06, 0.5, 0.52, 0xfacc15, 0xfacc15, 1.6);
-    addVoxelBox(body, 0.06, 0.06, 0.08, 0.06, 0.5, 0.52, 0xfacc15, 0xfacc15, 1.6);
-    // 8 splayed voxel legs
+    addVoxelBox(body, 0.52, 0.26, 0.56, 0, 0.82, -0.46, toxic, toxic, 1.6);
+    addVoxelBox(body, 0.08, 0.08, 0.08, -0.16, 0.46, 0.52, 0xef4444, 0xef4444, 1.8);
+    addVoxelBox(body, 0.08, 0.08, 0.08, 0.16, 0.46, 0.52, 0xef4444, 0xef4444, 1.8);
+    addVoxelBox(body, 0.06, 0.06, 0.08, -0.06, 0.5, 0.52, 0xfacc15, 0xfacc15, 1.8);
+    addVoxelBox(body, 0.06, 0.06, 0.08, 0.06, 0.5, 0.52, 0xfacc15, 0xfacc15, 1.8);
     for (let side = -1; side <= 1; side += 2) {
       for (let i = 0; i < 4; i++) {
         const lz = 0.35 - i * 0.26;
@@ -370,100 +366,82 @@ export function createMonsterRig(
     const stone = 0x57534e;
     const bone = 0xd6d3d1;
     const core = 0xf97316;
-    // Heavy legs
     addVoxelBox(body, 0.42, 0.78, 0.42, -0.38, 0.39, 0, stone);
     addVoxelBox(body, 0.42, 0.78, 0.42, 0.38, 0.39, 0, stone);
-    // Hulking rib-armored torso + molten furnace core
     addVoxelBox(body, 1.25, 1.05, 0.84, 0, 1.24, 0, stone);
-    addVoxelBox(body, 0.52, 0.46, 0.88, 0, 1.24, 0.04, core, core, 1.4);
+    addVoxelBox(body, 0.52, 0.46, 0.88, 0, 1.24, 0.04, core, core, 1.7);
     addVoxelBox(body, 1.38, 0.18, 0.9, 0, 1.56, 0, bone);
-    // Giant blocky boulder shoulders
     addVoxelBox(body, 0.56, 0.56, 0.56, -0.86, 1.52, 0.04, bone);
     addVoxelBox(body, 0.56, 0.56, 0.56, 0.86, 1.52, 0.04, bone);
-    // Heavy Skull Head
     addVoxelBox(body, 0.64, 0.58, 0.62, 0, 2.02, 0.14, bone);
-    addVoxelBox(body, 0.16, 0.1, 0.08, -0.16, 2.04, 0.46, core, core, 2.0);
-    addVoxelBox(body, 0.16, 0.1, 0.08, 0.16, 2.04, 0.46, core, core, 2.0);
-    // Huge arms + Bone Club
+    addVoxelBox(body, 0.16, 0.1, 0.08, -0.16, 2.04, 0.46, core, core, 2.2);
+    addVoxelBox(body, 0.16, 0.1, 0.08, 0.16, 2.04, 0.46, core, core, 2.2);
     addVoxelBox(body, 0.38, 0.88, 0.38, -0.88, 0.88, 0.14, stone);
-    addVoxelBox(body, 0.38, 0.88, 0.38, 0.88, 0.88, 0.24, stone);
-    addVoxelBox(body, 0.44, 0.44, 1.15, 0.9, 0.62, 0.76, bone);
+    weaponArm.position.set(0.88, 1.32, 0.14);
+    addVoxelBox(weaponArm, 0.38, 0.88, 0.38, 0, -0.44, 0.1, stone);
+    addVoxelBox(weaponArm, 0.44, 0.44, 1.2, 0.02, -0.7, 0.62, bone);
   } else if (kind === 'voidling') {
-    // Eldritch Void Horror (inspired by image_4!)
     const obs = 0x1c1428;
     const voidGlow = 0xd946ef;
     const crystal = 0xf43f5e;
     addVoxelBox(body, 0.76, 1.05, 0.62, 0, 0.92, 0, obs);
-    // Glowing eldritch chest fissure
-    addVoxelBox(body, 0.24, 0.58, 0.66, 0, 0.96, 0.04, voidGlow, voidGlow, 1.7);
-    // Floating tentacle-legs
+    addVoxelBox(body, 0.24, 0.58, 0.66, 0, 0.96, 0.04, voidGlow, voidGlow, 1.9);
     for (let i = -1; i <= 1; i++) {
       addVoxelBox(body, 0.16, 0.56, 0.16, i * 0.28, 0.28, i * 0.12, 0x3b1754);
     }
-    // Horned Void Head + crimson crystals
     addVoxelBox(body, 0.58, 0.52, 0.56, 0, 1.66, 0.06, obs);
-    addVoxelBox(body, 0.16, 0.44, 0.16, -0.34, 1.94, 0, crystal, crystal, 1.4);
-    addVoxelBox(body, 0.16, 0.44, 0.16, 0.34, 1.94, 0, crystal, crystal, 1.4);
-    addVoxelBox(body, 0.34, 0.12, 0.1, 0, 1.68, 0.34, voidGlow, voidGlow, 2.0);
+    addVoxelBox(body, 0.16, 0.44, 0.16, -0.34, 1.94, 0, crystal, crystal, 1.7);
+    addVoxelBox(body, 0.16, 0.44, 0.16, 0.34, 1.94, 0, crystal, crystal, 1.7);
+    addVoxelBox(body, 0.34, 0.12, 0.1, 0, 1.68, 0.34, voidGlow, voidGlow, 2.2);
   } else if (kind === 'boss_malakai') {
-    // ACT I BOSS: L'Archi-Chat Nécromancien Malakai
     const cloak = 0x1a0e26;
     const crimson = 0x7f1d1d;
     const gold = 0xeab308;
     const necro = 0xe879f9;
     addVoxelBox(body, 1.35, 1.65, 1.1, 0, 0.85, 0, cloak);
     addVoxelBox(body, 1.48, 0.42, 1.2, 0, 1.56, 0, crimson);
-    // Armored Bone Rib Trim
     addVoxelBox(body, 0.75, 0.65, 1.15, 0, 1.05, 0.05, 0xd6d3d1);
-    // Regal Feline Head + Tall Ears + Golden Crown
     addVoxelBox(body, 0.92, 0.82, 0.86, 0, 2.15, 0.08, 0x27272a);
     addVoxelBox(body, 0.24, 0.48, 0.22, -0.34, 2.75, 0.06, 0x27272a);
     addVoxelBox(body, 0.24, 0.48, 0.22, 0.34, 2.75, 0.06, 0x27272a);
-    addVoxelBox(body, 0.58, 0.26, 0.58, 0, 2.68, 0.08, gold, gold, 0.65, 0.3, 0.8);
-    addVoxelBox(body, 0.16, 0.34, 0.16, 0, 2.94, 0.08, gold, gold, 0.9, 0.3, 0.8);
-    // Glowing magenta slit eyes
-    addVoxelBox(body, 0.2, 0.1, 0.1, -0.22, 2.18, 0.52, necro, necro, 2.2);
-    addVoxelBox(body, 0.2, 0.1, 0.1, 0.22, 2.18, 0.52, necro, necro, 2.2);
-    // Giant Necromancer Staff
-    addVoxelBox(body, 0.18, 2.6, 0.18, 0.98, 1.35, 0.35, 0x451a03);
-    addVoxelBox(body, 0.52, 0.52, 0.52, 0.98, 2.8, 0.35, necro, necro, 2.0);
+    addVoxelBox(body, 0.58, 0.26, 0.58, 0, 2.68, 0.08, gold, gold, 0.8, 0.3, 0.8);
+    addVoxelBox(body, 0.16, 0.34, 0.16, 0, 2.94, 0.08, gold, gold, 1.1, 0.3, 0.8);
+    addVoxelBox(body, 0.2, 0.1, 0.1, -0.22, 2.18, 0.52, necro, necro, 2.4);
+    addVoxelBox(body, 0.2, 0.1, 0.1, 0.22, 2.18, 0.52, necro, necro, 2.4);
+    weaponArm.position.set(0.98, 1.55, 0.35);
+    addVoxelBox(weaponArm, 0.18, 2.6, 0.18, 0, -0.2, 0, 0x451a03);
+    addVoxelBox(weaponArm, 0.54, 0.54, 0.54, 0, 1.25, 0, necro, necro, 2.2);
   } else if (kind === 'boss_gorgath') {
-    // ACT II BOSS: Gor'gath l'Essaim Putride (inspired by image_3!)
     const bark = 0x283622;
     const blight = 0x22c55e;
     const violet = 0xc026d3;
     addVoxelBox(body, 1.65, 1.55, 1.35, 0, 1.1, 0, bark);
-    addVoxelBox(body, 1.05, 0.72, 1.42, 0, 1.15, 0.04, blight, blight, 1.5);
+    addVoxelBox(body, 1.05, 0.72, 1.42, 0, 1.15, 0.04, blight, blight, 1.7);
     addVoxelBox(body, 0.5, 0.95, 0.5, -0.58, 0.48, 0, 0x1c2418);
     addVoxelBox(body, 0.5, 0.95, 0.5, 0.58, 0.48, 0, 0x1c2418);
-    // Massive Blighted Shoulders & Pustules
     addVoxelBox(body, 0.72, 0.72, 0.72, -1.08, 1.78, 0, bark);
     addVoxelBox(body, 0.72, 0.72, 0.72, 1.08, 1.78, 0, bark);
-    addVoxelBox(body, 0.44, 0.44, 0.44, -1.12, 2.18, 0, blight, blight, 1.8);
-    addVoxelBox(body, 0.44, 0.44, 0.44, 1.12, 2.18, 0, violet, violet, 1.8);
-    // Horned Swamp Titan Head
+    addVoxelBox(body, 0.44, 0.44, 0.44, -1.12, 2.18, 0, blight, blight, 2.0);
+    addVoxelBox(body, 0.44, 0.44, 0.44, 1.12, 2.18, 0, violet, violet, 2.0);
     addVoxelBox(body, 0.95, 0.85, 0.88, 0, 2.25, 0.16, 0x3f4e36);
-    addVoxelBox(body, 0.24, 0.14, 0.12, -0.22, 2.3, 0.62, violet, violet, 2.2);
-    addVoxelBox(body, 0.24, 0.14, 0.12, 0.22, 2.3, 0.62, violet, violet, 2.2);
+    addVoxelBox(body, 0.24, 0.14, 0.12, -0.22, 2.3, 0.62, violet, violet, 2.4);
+    addVoxelBox(body, 0.24, 0.14, 0.12, 0.22, 2.3, 0.62, violet, violet, 2.4);
   } else {
-    // ACT III / ENDLESS BOSS: Malphor, Héraut du Néant (inspired by image_4!)
     const obs = 0x140d1e;
     const crimson = 0xf43f5e;
     const voidPurple = 0xa855f7;
     addVoxelBox(body, 1.48, 1.85, 1.2, 0, 1.28, 0, obs);
-    addVoxelBox(body, 0.54, 1.15, 1.26, 0, 1.32, 0.05, voidPurple, voidPurple, 1.9);
-    // Eldritch Tentacle Crown & Floating Crystal Wings
+    addVoxelBox(body, 0.54, 1.15, 1.26, 0, 1.32, 0.05, voidPurple, voidPurple, 2.1);
     for (let s = -1; s <= 1; s += 2) {
-      addVoxelBox(body, 0.34, 1.25, 0.34, s * 1.12, 1.95, -0.18, crimson, crimson, 1.7);
-      addVoxelBox(body, 0.26, 0.95, 0.26, s * 1.48, 1.65, -0.32, voidPurple, voidPurple, 1.6);
+      addVoxelBox(body, 0.34, 1.25, 0.34, s * 1.12, 1.95, -0.18, crimson, crimson, 1.9);
+      addVoxelBox(body, 0.26, 0.95, 0.26, s * 1.48, 1.65, -0.32, voidPurple, voidPurple, 1.8);
       addVoxelBox(body, 0.24, 0.95, 0.24, s * 0.72, 0.48, 0.24, 0x2e1065);
     }
     addVoxelBox(body, 0.92, 0.84, 0.84, 0, 2.52, 0.1, obs);
-    addVoxelBox(body, 0.56, 0.18, 0.14, 0, 2.56, 0.54, crimson, crimson, 2.3);
-    addVoxelBox(body, 0.28, 0.62, 0.28, 0, 3.12, 0.08, crimson, crimson, 2.0);
+    addVoxelBox(body, 0.56, 0.18, 0.14, 0, 2.56, 0.54, crimson, crimson, 2.4);
+    addVoxelBox(body, 0.28, 0.62, 0.28, 0, 3.12, 0.08, crimson, crimson, 2.2);
   }
 
-  // Magic / Rare Elite Aura Ring at feet
   if (rarity === 'magic' || rarity === 'rare') {
     const auraColor = rarity === 'rare' ? 0xfacc15 : 0x60a5fa;
     const ringGeo = new THREE.RingGeometry(0.75 * scale, 0.96 * scale, 20);
@@ -479,7 +457,7 @@ export function createMonsterRig(
     root.add(ring);
   }
 
-  const flashMat = getVoxelMaterial(0xffffff, 0xffffff, 1.1);
+  const flashMat = getVoxelMaterial(0xffffff, 0xffffff, 1.3);
   const savedMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
   let flashingState = false;
 
@@ -500,41 +478,45 @@ export function createMonsterRig(
     if (!flashing) savedMats.clear();
   };
 
-  return { root, body, setHitFlash };
+  return { root, body, weaponArm, setHitFlash };
 }
 
-export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false): THREE.Group {
+export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false, customColorHex?: number): THREE.Group {
   const group = new THREE.Group();
-  const color = isChaosOrb ? 0xf59e0b : RARITY_META[rarity].beamHex;
+  const color = customColorHex ?? (isChaosOrb ? 0xf59e0b : RARITY_META[rarity].beamHex);
 
-  // Floating 3D voxel relic / orb
   const itemMesh = new THREE.Group();
   itemMesh.name = 'loot_spin';
-  if (isChaosOrb) {
-    addVoxelBox(itemMesh, 0.36, 0.36, 0.36, 0, 0.42, 0, 0xf59e0b, 0xf59e0b, 1.2);
-    addVoxelBox(itemMesh, 0.2, 0.2, 0.4, 0, 0.42, 0, 0xfef08a, 0xfef08a, 1.5);
+  if (customColorHex) {
+    // Faceted glowing Support Gem!
+    addVoxelBox(itemMesh, 0.34, 0.44, 0.34, 0, 0.48, 0, color, color, 1.6, 0.2, 0.4);
+    addVoxelBox(itemMesh, 0.44, 0.2, 0.2, 0, 0.48, 0, 0xffffff, color, 1.8);
+  } else if (isChaosOrb) {
+    addVoxelBox(itemMesh, 0.36, 0.36, 0.36, 0, 0.42, 0, 0xf59e0b, 0xf59e0b, 1.4);
+    addVoxelBox(itemMesh, 0.2, 0.2, 0.4, 0, 0.42, 0, 0xfef08a, 0xfef08a, 1.7);
   } else {
-    addVoxelBox(itemMesh, 0.32, 0.32, 0.32, 0, 0.42, 0, color, color, 0.9);
-    addVoxelBox(itemMesh, 0.42, 0.12, 0.12, 0, 0.42, 0, 0xffffff, color, 1.1);
+    addVoxelBox(itemMesh, 0.32, 0.32, 0.32, 0, 0.42, 0, color, color, 1.0);
+    addVoxelBox(itemMesh, 0.42, 0.12, 0.12, 0, 0.42, 0, 0xffffff, color, 1.2);
   }
   group.add(itemMesh);
 
-  // Vertical Beam of Light
-  const beamHeight = isChaosOrb
-    ? 4.2
-    : rarity === 'unique'
-      ? 6.4
-      : rarity === 'rare'
-        ? 4.6
-        : rarity === 'magic'
-          ? 3.2
-          : 2.0;
-  const beamRadius = rarity === 'unique' ? 0.22 : rarity === 'rare' ? 0.16 : 0.11;
-  const beamGeo = new THREE.CylinderGeometry(beamRadius * 0.4, beamRadius, beamHeight, 8, 1, true);
+  const beamHeight = customColorHex
+    ? 4.6
+    : isChaosOrb
+      ? 4.4
+      : rarity === 'unique'
+        ? 6.8
+        : rarity === 'rare'
+          ? 4.8
+          : rarity === 'magic'
+            ? 3.2
+            : 2.0;
+  const beamRadius = rarity === 'unique' ? 0.24 : rarity === 'rare' || customColorHex ? 0.17 : 0.11;
+  const beamGeo = new THREE.CylinderGeometry(beamRadius * 0.35, beamRadius, beamHeight, 8, 1, true);
   const beamMat = new THREE.MeshBasicMaterial({
     color,
     transparent: true,
-    opacity: rarity === 'unique' ? 0.58 : rarity === 'rare' ? 0.45 : 0.3,
+    opacity: rarity === 'unique' || customColorHex ? 0.65 : rarity === 'rare' ? 0.48 : 0.3,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -544,3 +526,103 @@ export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false): THREE.Gr
 
   return group;
 }
+
+export function createStrongboxMesh(): THREE.Group {
+  const g = new THREE.Group();
+  // Ornate locked iron-and-gold chest
+  addVoxelBox(g, 1.35, 0.72, 0.92, 0, 0.36, 0, 0x3b2c22);
+  addVoxelBox(g, 1.42, 0.26, 0.98, 0, 0.82, 0, 0x523c2c);
+  addVoxelBox(g, 1.44, 0.14, 1.0, 0, 0.68, 0, 0xeab308, 0xd97706, 0.6, 0.3, 0.8);
+  addVoxelBox(g, 0.26, 0.3, 0.14, 0, 0.62, 0.48, 0xfacc15, 0xf59e0b, 1.5);
+  // Eerie purple ambush aura ring
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.25, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  g.add(ring);
+  return g;
+}
+
+export function createBreachMesh(): THREE.Group {
+  const g = new THREE.Group();
+  // Eldritch clasped hand / crystal rift
+  addVoxelBox(g, 0.42, 1.4, 0.42, 0, 0.7, 0, 0x3b0764, 0xa855f7, 1.6);
+  addVoxelBox(g, 0.18, 0.8, 0.18, -0.32, 1.25, 0.1, 0xc026d3, 0xd946ef, 2.0);
+  addVoxelBox(g, 0.18, 0.95, 0.18, 0.3, 1.32, -0.08, 0xc026d3, 0xd946ef, 2.0);
+  addVoxelBox(g, 0.22, 1.15, 0.22, 0, 1.48, 0, 0xf43f5e, 0xf43f5e, 2.2);
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.0, 1.35, 28),
+    new THREE.MeshBasicMaterial({ color: 0xd946ef, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.08;
+  g.add(ring);
+  return g;
+}
+
+export function createNpcBlacksmithMesh(): THREE.Group {
+  const g = new THREE.Group();
+  // Anvil & glowing forge hearth
+  addVoxelBox(g, 1.1, 0.55, 0.65, 1.25, 0.28, 0.2, 0x334155, 0, 0, 0.4, 0.8);
+  addVoxelBox(g, 1.35, 0.2, 0.52, 1.25, 0.64, 0.2, 0x475569, 0, 0, 0.35, 0.85);
+  addVoxelBox(g, 0.9, 0.85, 0.85, -1.25, 0.42, -0.4, 0x44403c);
+  addVoxelBox(g, 0.6, 0.25, 0.6, -1.25, 0.9, -0.4, 0xf97316, 0xf97316, 2.0);
+  // Forge-Toutou (Wise Blacksmith Corgi wearing leather apron & smith goggles!)
+  addVoxelBox(g, 0.74, 0.58, 0.96, 0, 0.56, 0, 0xc26520);
+  addVoxelBox(g, 0.78, 0.44, 0.55, 0, 0.52, 0.14, 0x451a03); // leather apron
+  addVoxelBox(g, 0.64, 0.52, 0.54, 0, 1.02, 0.46, 0xc26520);
+  addVoxelBox(g, 0.38, 0.24, 0.28, 0, 0.92, 0.72, 0xfef3c7);
+  addVoxelBox(g, 0.18, 0.3, 0.14, -0.22, 1.38, 0.44, 0xc26520);
+  addVoxelBox(g, 0.18, 0.3, 0.14, 0.22, 1.38, 0.44, 0xc26520);
+  addVoxelBox(g, 0.58, 0.14, 0.16, 0, 1.16, 0.7, 0xfacc15, 0xf59e0b, 0.9); // brass goggles
+  return g;
+}
+
+export function createMapDeviceMesh(isHideout: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const baseCol = isHideout ? 0x3b2f4a : 0x3f3b45;
+  const glowCol = isHideout ? 0xa855f7 : 0x38bdf8;
+  // Stepped circular-ish voxel dais
+  addVoxelBox(g, 2.8, 0.32, 2.8, 0, 0.16, 0, baseCol);
+  addVoxelBox(g, 2.1, 0.28, 2.1, 0, 0.42, 0, 0x524c5c);
+  // 4 floating rune pylons
+  const corners = [
+    [-1.15, -1.15],
+    [1.15, -1.15],
+    [-1.15, 1.15],
+    [1.15, 1.15],
+  ];
+  for (const [cx, cz] of corners) {
+    addVoxelBox(g, 0.34, 1.5, 0.34, cx, 0.9, cz, 0x2c2735);
+    addVoxelBox(g, 0.26, 0.34, 0.26, cx, 1.85, cz, glowCol, glowCol, 2.0);
+  }
+  // Swirling central Atlas Core
+  const core = addVoxelBox(g, 0.65, 0.65, 0.65, 0, 1.55, 0, glowCol, glowCol, 2.2);
+  core.name = 'map_device_core';
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.45, 1.85, 32),
+    new THREE.MeshBasicMaterial({ color: glowCol, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.08;
+  g.add(ring);
+  return g;
+}
+
+export function createCampfireMesh(): THREE.Group {
+  const g = new THREE.Group();
+  // Stone hearth ring + crossed logs + crackling voxel flame
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    addVoxelBox(g, 0.42, 0.28, 0.42, Math.cos(a) * 0.85, 0.14, Math.sin(a) * 0.85, 0x57534e);
+  }
+  addVoxelBox(g, 1.1, 0.22, 0.24, 0, 0.16, 0, 0x451a03);
+  addVoxelBox(g, 0.24, 0.22, 1.1, 0, 0.2, 0, 0x451a03);
+  const f1 = addVoxelBox(g, 0.48, 0.72, 0.48, 0, 0.56, 0, 0xf97316, 0xf97316, 2.2);
+  f1.name = 'campfire_flame';
+  addVoxelBox(g, 0.28, 0.92, 0.28, 0, 0.72, 0, 0xfef08a, 0xfacc15, 2.5);
+  return g;
+}
+

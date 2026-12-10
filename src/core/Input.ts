@@ -132,6 +132,18 @@ export class Input {
     return this.keysPressed.has('KeyP') || this.keysPressed.has('KeyT');
   }
 
+  public wasGemsPressed(): boolean {
+    return this.keysPressed.has('KeyG');
+  }
+
+  public wasCampPortalPressed(): boolean {
+    return this.keysPressed.has('KeyB');
+  }
+
+  public isShiftDown(): boolean {
+    return this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+  }
+
   public wasEscapePressed(): boolean {
     return this.keysPressed.has('Escape');
   }

@@ -1,13 +1,20 @@
 import type {
+  ActiveSkillSlot,
   ClassDef,
   ClassId,
   EquipSlot,
   EquipmentItem,
   FlaskState,
   PlayerComputedStats,
+  SupportGemItem,
   WeaponKind,
 } from '../types';
 import { CLASSES } from '../data/Classes';
+import {
+  compileSkillSupports,
+  createSupportGem,
+  type CompiledSkillSupport,
+} from '../data/Gems';
 import { createStarterEquipment, rerollWithChaosOrb } from '../data/Items';
 import { PASSIVE_NODE_MAP, canAllocateNode } from '../data/PassiveTree';
 import { createCorgiRig, type CorgiVoxelRig } from '../voxel/VoxelModels';
@@ -31,15 +38,24 @@ export class Player {
   public level = 1;
 
   // PoE Passive Skill Tree progression
-  public passivePoints = 1; // start with 1 point to explore right away!
+  public passivePoints = 1;
   public allocatedNodes = new Set<string>();
 
-  // 6 Equipment Slots + 24-slot Backpack + Chaos Orbs
+  // 6 Equipment Slots + 24-slot Backpack + Chaos Orbs + Gold
   public equipment: Record<EquipSlot, EquipmentItem | null> = createStarterEquipment('greatsword');
   public backpack: EquipmentItem[] = [];
   public readonly maxBackpack = 24;
   public chaosOrbs = 1;
-  public gold = 0;
+  public gold = 60;
+
+  // PoE Support Gems (2 sockets per active skill slot!)
+  public skillSupports: Record<ActiveSkillSlot, [SupportGemItem | null, SupportGemItem | null]> = {
+    lmb: [null, null],
+    rmb: [null, null],
+    e: [null, null],
+    r: [null, null],
+  };
+  public gemBag: SupportGemItem[] = [];
 
   // PoE Rechargeable Flasks (keys 1, 2, 3)
   public flasks: FlaskState[] = [];
@@ -91,7 +107,18 @@ export class Player {
     this.equipment = createStarterEquipment(this.classDef.weaponKind);
     this.backpack = [];
     this.chaosOrbs = 1;
-    this.gold = 0;
+    this.gold = 60;
+
+    // Socket starter class Support Gem into LMB + give a bonus utility Support Gem in gemBag!
+    this.skillSupports = {
+      lmb: [createSupportGem(this.classDef.starterGem, 1), null],
+      rmb: [null, null],
+      e: [null, null],
+      r: [null, null],
+    };
+    this.gemBag = [
+      createSupportGem(this.classDef.starterGem === 'life_leech' ? 'faster_attacks' : 'life_leech', 1),
+    ];
 
     this.flasks = [
       {
@@ -145,6 +172,53 @@ export class Player {
     this.mana = this.maxMana;
 
     this.syncVisualRig();
+  }
+
+  public getSkillSupport(slot: ActiveSkillSlot): CompiledSkillSupport {
+    return compileSkillSupports(this.skillSupports[slot]);
+  }
+
+  public socketSupportGem(gemInstanceId: string, targetSlot: ActiveSkillSlot): boolean {
+    const idx = this.gemBag.findIndex((g) => g.instanceId === gemInstanceId);
+    if (idx === -1) return false;
+    const gem = this.gemBag[idx];
+    const sockets = this.skillSupports[targetSlot];
+
+    // Prevent duplicate gem type on same skill
+    if (sockets.some((s) => s?.gemId === gem.gemId)) return false;
+
+    const emptyIdx = sockets[0] === null ? 0 : sockets[1] === null ? 1 : -1;
+    if (emptyIdx === -1) {
+      // Swap out socket 1
+      const replaced = sockets[1]!;
+      sockets[1] = gem;
+      this.gemBag.splice(idx, 1, replaced);
+    } else {
+      sockets[emptyIdx] = gem;
+      this.gemBag.splice(idx, 1);
+    }
+    return true;
+  }
+
+  public unsocketSupportGem(slot: ActiveSkillSlot, socketIdx: 0 | 1): boolean {
+    const gem = this.skillSupports[slot][socketIdx];
+    if (!gem) return false;
+    this.skillSupports[slot][socketIdx] = null;
+    this.gemBag.push(gem);
+    return true;
+  }
+
+  public refundAllPassives(): number {
+    const refunded = Math.max(0, this.allocatedNodes.size - 1);
+    if (refunded === 0) return 0;
+    this.allocatedNodes = new Set<string>([this.classDef.startNodeId]);
+    this.passivePoints += refunded;
+    const next = this.getStats();
+    this.maxHp = next.maxHp;
+    this.maxMana = next.maxMana;
+    this.hp = Math.min(this.hp, this.maxHp);
+    this.mana = Math.min(this.mana, this.maxMana);
+    return refunded;
   }
 
   public getWeaponKind(): WeaponKind {

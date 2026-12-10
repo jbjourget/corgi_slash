@@ -1,7 +1,19 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { BiomeId } from '../types';
 import { TileType, type GeneratedDungeon, type PropPlacement } from './DungeonGenerator';
-import { addVoxelBox, getVoxelMaterial } from '../voxel/VoxelModels';
+import {
+  addVoxelBox,
+  createBreachMesh,
+  createCampfireMesh,
+  createMapDeviceMesh,
+  createNpcBlacksmithMesh,
+  createStrongboxMesh,
+  getVoxelMaterial,
+} from '../voxel/VoxelModels';
 
 interface VoxelParticle {
   mesh: THREE.Mesh;
@@ -53,19 +65,39 @@ export interface DungeonShrine {
   used: boolean;
 }
 
+export interface WorldEventNode {
+  id: string;
+  kind: 'strongbox' | 'breach' | 'npc_vendor' | 'map_device';
+  label: string;
+  x: number;
+  z: number;
+  mesh: THREE.Group;
+  state: 'idle' | 'active' | 'done';
+  guardIds: number[];
+  timer: number;
+}
+
 const PARTICLE_BOX = new THREE.BoxGeometry(1, 1, 1);
+const DECAL_GEO = new THREE.PlaneGeometry(1, 1);
 
 export class DungeonRenderer {
   public renderer: THREE.WebGLRenderer;
+  public composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
   public scene: THREE.Scene;
   public camera: THREE.OrthographicCamera;
 
   private worldGroup = new THREE.Group();
+  private decalGroup = new THREE.Group();
   private entityGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
+
   private playerLight: THREE.PointLight;
   private dirLight: THREE.DirectionalLight;
   private ambientLight: THREE.HemisphereLight;
+  private hoverRing: THREE.Mesh;
+  private moveMarker: THREE.Mesh;
+  private moveMarkerTimer = 0;
 
   private frustumSize = 18;
   private aspect = 16 / 9;
@@ -83,9 +115,11 @@ export class DungeonRenderer {
   private torchLights: THREE.PointLight[] = [];
   private portalGroup: THREE.Group | null = null;
   private telegraphMap = new Map<number, TelegraphMesh>();
+  private decals: THREE.Mesh[] = [];
 
   public crates: BreakableCrate[] = [];
   public shrines: DungeonShrine[] = [];
+  public events: WorldEventNode[] = [];
 
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -99,18 +133,18 @@ export class DungeonRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.38;
+    this.renderer.toneMappingExposure = 1.32;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0a10);
+    this.scene.fog = new THREE.FogExp2(0x0c0b12, 0.011);
 
-    // Classic Diablo/PoE Orthographic Isometric Camera (45 deg yaw, ~35.26 deg pitch)
     this.camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 180);
 
-    this.ambientLight = new THREE.HemisphereLight(0xaab8d8, 0x2d2433, 1.35);
+    this.ambientLight = new THREE.HemisphereLight(0xb2c2e8, 0x2f2838, 1.3);
     this.scene.add(this.ambientLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xeef2ff, 1.45);
+    this.dirLight = new THREE.DirectionalLight(0xeef2ff, 1.42);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.width = 1024;
     this.dirLight.shadow.mapSize.height = 1024;
@@ -125,21 +159,62 @@ export class DungeonRenderer {
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    // Warm dynamic lantern light attached smoothly above the Corgi
-    this.playerLight = new THREE.PointLight(0xffb85c, 4.2, 22, 1.25);
+    this.playerLight = new THREE.PointLight(0xffb85c, 4.0, 22, 1.25);
     this.scene.add(this.playerLight);
 
-    // Dynamic pool of 6 real 3D PointLights that automatically snap to the nearest torches!
     for (let i = 0; i < 6; i++) {
-      const tl = new THREE.PointLight(0xff9436, 3.2, 13, 1.4);
+      const tl = new THREE.PointLight(0xff9436, 3.2, 14, 1.35);
       tl.position.set(0, -100, 0);
       this.scene.add(tl);
       this.torchLights.push(tl);
     }
 
+    // Enemy hover telegraph target ring
+    this.hoverRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.85, 1.12, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      })
+    );
+    this.hoverRing.rotation.x = -Math.PI / 2;
+    this.hoverRing.visible = false;
+    this.scene.add(this.hoverRing);
+
+    // Click-to-Move ground ring
+    this.moveMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.28, 0.48, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x4ade80,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
+    this.moveMarker.rotation.x = -Math.PI / 2;
+    this.moveMarker.visible = false;
+    this.scene.add(this.moveMarker);
+
     this.scene.add(this.worldGroup);
+    this.scene.add(this.decalGroup);
     this.scene.add(this.entityGroup);
     this.scene.add(this.vfxGroup);
+
+    // Selective AAA Post-Processing Bloom Pipeline
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.38, // tasteful glow strength
+      0.45, // radius
+      0.92 // high threshold so ONLY emissive torches/spells/crystals/loot bloom!
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
   }
 
   public getEntityGroup(): THREE.Group {
@@ -150,6 +225,9 @@ export class DungeonRenderer {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(width, height);
+    this.bloomPass.setSize(width, height);
     this.aspect = Math.max(0.5, width / Math.max(1, height));
     this.updateFrustum();
   }
@@ -199,7 +277,6 @@ export class DungeonRenderer {
 
     this.applyCameraPosition(sx, sz);
 
-    // Move player lantern & shadow frustum with Corgi
     this.playerLight.position.set(targetX, 3.6, targetZ);
     this.dirLight.position.set(targetX + 18, 28, targetZ + 14);
     this.dirLight.target.position.set(targetX, 0, targetZ);
@@ -215,7 +292,22 @@ export class DungeonRenderer {
     this.camera.lookAt(this.camTarget.x + shakeX, 0.4, this.camTarget.z + shakeZ);
   }
 
-  /** Converts screen pixel mouse coords into world (x, z) ground-plane coords */
+  public setHoverTarget(x: number, z: number, radius: number, colorHex: number, visible: boolean): void {
+    this.hoverRing.visible = visible;
+    if (visible) {
+      this.hoverRing.position.set(x, 0.09, z);
+      this.hoverRing.scale.setScalar(radius * 1.3);
+      (this.hoverRing.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+    }
+  }
+
+  public showMoveMarker(x: number, z: number): void {
+    this.moveMarker.visible = true;
+    this.moveMarker.position.set(x, 0.08, z);
+    this.moveMarker.scale.setScalar(1);
+    this.moveMarkerTimer = 0.45;
+  }
+
   public screenToGround(screenX: number, screenY: number, viewW: number, viewH: number): { x: number; z: number } {
     const ndcX = (screenX / Math.max(1, viewW)) * 2 - 1;
     const ndcY = -(screenY / Math.max(1, viewH)) * 2 + 1;
@@ -227,7 +319,6 @@ export class DungeonRenderer {
     return { x: this.camTarget.x, z: this.camTarget.z };
   }
 
-  /** Projects world (x, y, z) to screen pixels for HUD loot labels & floating damage numbers */
   public worldToScreen(
     x: number,
     y: number,
@@ -248,12 +339,16 @@ export class DungeonRenderer {
   public clearVfxAndEntities(): void {
     this.entityGroup.clear();
     this.vfxGroup.clear();
+    this.decalGroup.clear();
+    this.decals = [];
     this.particles = [];
     this.rings = [];
     this.slashes = [];
     this.lightnings = [];
     this.telegraphMap.clear();
     this.portalGroup = null;
+    this.hoverRing.visible = false;
+    this.moveMarker.visible = false;
   }
 
   public buildDungeonWorld(dungeon: GeneratedDungeon): void {
@@ -262,15 +357,15 @@ export class DungeonRenderer {
     this.torchPositions = [];
     this.crates = [];
     this.shrines = [];
+    this.events = [];
     this.portalGroup = null;
 
     const biome = dungeon.act.biome;
-    this.configureBiomeLighting(biome);
+    this.configureBiomeLighting(biome, dungeon.act.isHideout ?? false);
 
     const gs = dungeon.gridSize;
     const ts = dungeon.tileSize;
 
-    // Count instances per tile type
     const floorCoords: Array<[number, number]> = [];
     const wallCoords: Array<[number, number]> = [];
     const hazardCoords: Array<[number, number]> = [];
@@ -299,6 +394,7 @@ export class DungeonRenderer {
     floorMesh.receiveShadow = true;
 
     const floorPalettes: Record<BiomeId, number[]> = {
+      camp: [0x585046, 0x62584c, 0x4d463e, 0x695f52],
       crypt: [0x4c4756, 0x565060, 0x413d4a, 0x5d5766],
       wetlands: [0x4a5240, 0x585240, 0x3e4937, 0x625846],
       abyss: [0x463a47, 0x543e48, 0x3a2f3d, 0x5d4145],
@@ -319,40 +415,43 @@ export class DungeonRenderer {
     if (floorMesh.instanceColor) floorMesh.instanceColor.needsUpdate = true;
     this.worldGroup.add(floorMesh);
 
-    // 2. Instanced Perimeter Dungeon Voxel Walls (weathered stone / mud ruins / basalt cliffs)
-    const wallGeo = new THREE.BoxGeometry(ts * 0.98, 2.4, ts * 0.98);
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.86,
-      metalness: 0.08,
-      flatShading: true,
-    });
-    const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wallCoords.length);
-    wallMesh.castShadow = true;
-    wallMesh.receiveShadow = true;
+    // 2. Instanced Perimeter Dungeon Voxel Walls
+    if (wallCoords.length > 0) {
+      const wallGeo = new THREE.BoxGeometry(ts * 0.98, 2.4, ts * 0.98);
+      const wallMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.08,
+        flatShading: true,
+      });
+      const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wallCoords.length);
+      wallMesh.castShadow = true;
+      wallMesh.receiveShadow = true;
 
-    const wallPalettes: Record<BiomeId, number[]> = {
-      crypt: [0x393444, 0x453f52, 0x312d3b],
-      wetlands: [0x3d4736, 0x4c5240, 0x353d30],
-      abyss: [0x382838, 0x472d3b, 0x2f2130],
-    };
-    const wPal = wallPalettes[biome];
+      const wallPalettes: Record<BiomeId, number[]> = {
+        camp: [0x4a423a, 0x574e44, 0x3f3831],
+        crypt: [0x393444, 0x453f52, 0x312d3b],
+        wetlands: [0x3d4736, 0x4c5240, 0x353d30],
+        abyss: [0x382838, 0x472d3b, 0x2f2130],
+      };
+      const wPal = wallPalettes[biome];
 
-    wallCoords.forEach(([gx, gz], i) => {
-      const hScale = 0.72 + ((gx * 29 + gz * 19) % 5) * 0.14;
-      dummy.position.set((gx + 0.5) * ts, (2.4 * hScale) / 2 - 0.1, (gz + 0.5) * ts);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, hScale, 1);
-      dummy.updateMatrix();
-      wallMesh.setMatrixAt(i, dummy.matrix);
-      color.setHex(wPal[(gx * 7 + gz * 11) % wPal.length]);
-      wallMesh.setColorAt(i, color);
-    });
-    wallMesh.instanceMatrix.needsUpdate = true;
-    if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
-    this.worldGroup.add(wallMesh);
+      wallCoords.forEach(([gx, gz], i) => {
+        const hScale = 0.72 + ((gx * 29 + gz * 19) % 5) * 0.14;
+        dummy.position.set((gx + 0.5) * ts, (2.4 * hScale) / 2 - 0.1, (gz + 0.5) * ts);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, hScale, 1);
+        dummy.updateMatrix();
+        wallMesh.setMatrixAt(i, dummy.matrix);
+        color.setHex(wPal[(gx * 7 + gz * 11) % wPal.length]);
+        wallMesh.setColorAt(i, color);
+      });
+      wallMesh.instanceMatrix.needsUpdate = true;
+      if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
+      this.worldGroup.add(wallMesh);
+    }
 
-    // 3. Instanced Scenic Hazard Basins (Crypt Water / Swamp Mire / Glowing Molten Lava!)
+    // 3. Instanced Scenic Hazard Basins (Water / Mire / Lava)
     if (hazardCoords.length > 0) {
       const hazGeo = new THREE.BoxGeometry(ts * 1.02, 0.3, ts * 1.02);
       const hazMat =
@@ -360,7 +459,7 @@ export class DungeonRenderer {
           ? new THREE.MeshStandardMaterial({
               color: 0xf97316,
               emissive: 0xea580c,
-              emissiveIntensity: 1.75,
+              emissiveIntensity: 1.9,
               roughness: 0.3,
               flatShading: true,
             })
@@ -368,7 +467,7 @@ export class DungeonRenderer {
             ? new THREE.MeshStandardMaterial({
                 color: 0x224b35,
                 emissive: 0x16a34a,
-                emissiveIntensity: 0.48,
+                emissiveIntensity: 0.5,
                 roughness: 0.25,
                 metalness: 0.3,
                 flatShading: true,
@@ -376,7 +475,7 @@ export class DungeonRenderer {
             : new THREE.MeshStandardMaterial({
                 color: 0x1d3544,
                 emissive: 0x0ea5e9,
-                emissiveIntensity: 0.32,
+                emissiveIntensity: 0.38,
                 roughness: 0.2,
                 metalness: 0.45,
                 flatShading: true,
@@ -394,7 +493,7 @@ export class DungeonRenderer {
       this.worldGroup.add(hazMesh);
     }
 
-    // 4. Start Room Glowing Waypoint Pad
+    // 4. Start Waypoint & Boss Medallion (for combat dungeons)
     const wp = new THREE.Group();
     wp.position.set(dungeon.startPos.x, 0.04, dungeon.startPos.z);
     const wpRing = new THREE.Mesh(
@@ -405,34 +504,53 @@ export class DungeonRenderer {
     wp.add(wpRing);
     this.worldGroup.add(wp);
 
-    // 5. Boss Sanctum Floor Medallion
-    const bm = new THREE.Mesh(
-      new THREE.RingGeometry(2.6, 3.1, 32),
-      new THREE.MeshBasicMaterial({
-        color: biome === 'abyss' ? 0xf43f5e : biome === 'wetlands' ? 0x22c55e : 0xc026d3,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.48,
-      })
-    );
-    bm.rotation.x = -Math.PI / 2;
-    bm.position.set(dungeon.bossPos.x, 0.05, dungeon.bossPos.z);
-    this.worldGroup.add(bm);
+    if (!dungeon.isCamp) {
+      const bm = new THREE.Mesh(
+        new THREE.RingGeometry(2.6, 3.1, 32),
+        new THREE.MeshBasicMaterial({
+          color: biome === 'abyss' ? 0xf43f5e : biome === 'wetlands' ? 0x22c55e : 0xc026d3,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.5,
+        })
+      );
+      bm.rotation.x = -Math.PI / 2;
+      bm.position.set(dungeon.bossPos.x, 0.05, dungeon.bossPos.z);
+      this.worldGroup.add(bm);
+    }
 
-    // 6. Biome Voxel Props (pillars, sarcophagi, torches, wooden huts, dead trees, glowing crystals, crates, shrines)
+    // 5. Biome & Hub Props + Random Events
     for (const p of dungeon.props) {
-      this.buildProp(p, biome);
+      this.buildProp(p, biome, dungeon.act.isHideout ?? false);
     }
   }
 
-  private configureBiomeLighting(biome: BiomeId): void {
-    const torchHex = biome === 'wetlands' ? 0x86efac : biome === 'abyss' ? 0xfb7185 : 0xff9d42;
+  private configureBiomeLighting(biome: BiomeId, isHideout: boolean): void {
+    const torchHex =
+      biome === 'wetlands'
+        ? 0x86efac
+        : biome === 'abyss'
+          ? 0xfb7185
+          : isHideout
+            ? 0xc084fc
+            : 0xff9d42;
     for (const tl of this.torchLights) {
       tl.color.setHex(torchHex);
     }
 
-    if (biome === 'crypt') {
+    if (biome === 'camp') {
+      const bg = isHideout ? 0x100b18 : 0x120f0d;
+      this.scene.background = new THREE.Color(bg);
+      this.scene.fog = new THREE.FogExp2(bg, 0.008);
+      this.ambientLight.color.setHex(isHideout ? 0xc4b5fd : 0xfde68a);
+      this.ambientLight.groundColor.setHex(0x2d241c);
+      this.ambientLight.intensity = 1.4;
+      this.dirLight.color.setHex(0xfff4d6);
+      this.dirLight.intensity = 1.48;
+      this.playerLight.color.setHex(0xffc069);
+    } else if (biome === 'crypt') {
       this.scene.background = new THREE.Color(0x0c0b12);
+      this.scene.fog = new THREE.FogExp2(0x0c0b12, 0.011);
       this.ambientLight.color.setHex(0xb2c2e8);
       this.ambientLight.groundColor.setHex(0x2f2838);
       this.ambientLight.intensity = 1.32;
@@ -441,6 +559,7 @@ export class DungeonRenderer {
       this.playerLight.color.setHex(0xffb85c);
     } else if (biome === 'wetlands') {
       this.scene.background = new THREE.Color(0x0d130f);
+      this.scene.fog = new THREE.FogExp2(0x0d130f, 0.012);
       this.ambientLight.color.setHex(0xa8d6b4);
       this.ambientLight.groundColor.setHex(0x253324);
       this.ambientLight.intensity = 1.36;
@@ -449,6 +568,7 @@ export class DungeonRenderer {
       this.playerLight.color.setHex(0xfde047);
     } else {
       this.scene.background = new THREE.Color(0x160a10);
+      this.scene.fog = new THREE.FogExp2(0x160a10, 0.011);
       this.ambientLight.color.setHex(0xdf94b2);
       this.ambientLight.groundColor.setHex(0x451a1f);
       this.ambientLight.intensity = 1.3;
@@ -458,8 +578,8 @@ export class DungeonRenderer {
     }
   }
 
-  private buildProp(p: PropPlacement, biome: BiomeId): void {
-    const g = new THREE.Group();
+  private buildProp(p: PropPlacement, biome: BiomeId, isHideout: boolean): void {
+    let g = new THREE.Group();
     g.position.set(p.x, 0, p.z);
     g.rotation.y = p.rotY;
     g.scale.setScalar(p.scale);
@@ -468,7 +588,7 @@ export class DungeonRenderer {
       addVoxelBox(g, 1.5, 0.4, 1.5, 0, 0.2, 0, 0x4b4656);
       addVoxelBox(g, 1.15, 2.8, 1.15, 0, 1.8, 0, 0x5c5668);
       addVoxelBox(g, 1.45, 0.35, 1.45, 0, 3.3, 0, 0x4b4656);
-      addVoxelBox(g, 0.3, 0.3, 1.2, 0, 2.0, 0, 0xf59e0b, 0xd97706, 0.85);
+      addVoxelBox(g, 0.3, 0.3, 1.2, 0, 2.0, 0, 0xf59e0b, 0xd97706, 1.2);
     } else if (p.kind === 'sarcophagus') {
       addVoxelBox(g, 1.25, 0.85, 2.1, 0, 0.42, 0, 0x4f4b57);
       addVoxelBox(g, 1.38, 0.24, 2.22, 0, 0.94, 0, 0x625d6b);
@@ -478,28 +598,25 @@ export class DungeonRenderer {
       addVoxelBox(g, 0.22, 1.55, 0.22, 0, 0.78, 0, 0x3f3734);
       addVoxelBox(g, 0.44, 0.2, 0.44, 0, 1.6, 0, 0x574c45);
       const flameColor = biome === 'wetlands' ? 0x4ade80 : 0xf97316;
-      const flame = addVoxelBox(g, 0.32, 0.44, 0.32, 0, 1.88, 0, 0xfef08a, flameColor, 2.2);
+      const flame = addVoxelBox(g, 0.32, 0.44, 0.32, 0, 1.88, 0, 0xfef08a, flameColor, 2.4);
       this.torchFlames.push(flame);
       this.torchPositions.push({ x: p.x, z: p.z });
     } else if (p.kind === 'hut') {
-      // Dilapidated voxel swamp shack (image_3!)
       addVoxelBox(g, 2.5, 1.8, 2.2, 0, 0.9, 0, 0x4a3423);
       addVoxelBox(g, 0.75, 1.2, 0.2, 0, 0.6, 1.12, 0x140e0a);
       addVoxelBox(g, 2.8, 0.45, 2.6, 0, 1.95, 0, 0x35402b);
       addVoxelBox(g, 2.2, 0.45, 2.2, 0, 2.38, 0, 0x2b3622);
       addVoxelBox(g, 1.4, 0.45, 1.6, 0, 2.8, 0, 0x242e1d);
     } else if (p.kind === 'tree') {
-      // Gnarled dead voxel swamp tree (image_3!)
       addVoxelBox(g, 0.55, 2.4, 0.55, 0, 1.2, 0, 0x38281c);
       addVoxelBox(g, 1.35, 0.32, 0.32, 0.45, 2.1, 0, 0x2e2117);
       addVoxelBox(g, 0.32, 0.32, 1.25, -0.25, 2.3, 0.4, 0x2e2117);
       addVoxelBox(g, 0.24, 0.85, 0.24, 0.95, 2.5, 0, 0x2e2117);
       addVoxelBox(g, 0.24, 0.75, 0.24, -0.5, 2.65, -0.35, 0x2e2117);
     } else if (p.kind === 'crystal') {
-      // Towering luminous crimson/violet abyssal crystal cluster (image_4!)
-      addVoxelBox(g, 0.65, 2.5, 0.65, 0, 1.25, 0, 0xf43f5e, 0xe11d48, 1.4, 0.2, 0.3);
-      addVoxelBox(g, 0.48, 1.7, 0.48, 0.55, 0.85, 0.25, 0xd946ef, 0xc026d3, 1.3, 0.2, 0.3);
-      addVoxelBox(g, 0.44, 1.35, 0.44, -0.48, 0.68, -0.22, 0xfb7185, 0xf43f5e, 1.5, 0.2, 0.3);
+      addVoxelBox(g, 0.65, 2.5, 0.65, 0, 1.25, 0, 0xf43f5e, 0xe11d48, 1.7, 0.2, 0.3);
+      addVoxelBox(g, 0.48, 1.7, 0.48, 0.55, 0.85, 0.25, 0xd946ef, 0xc026d3, 1.6, 0.2, 0.3);
+      addVoxelBox(g, 0.44, 1.35, 0.44, -0.48, 0.68, -0.22, 0xfb7185, 0xf43f5e, 1.8, 0.2, 0.3);
     } else if (p.kind === 'crate') {
       addVoxelBox(g, 0.9, 0.85, 0.9, 0, 0.42, 0, 0x784b26);
       addVoxelBox(g, 0.96, 0.14, 0.96, 0, 0.72, 0, 0x4b2e16);
@@ -508,8 +625,70 @@ export class DungeonRenderer {
     } else if (p.kind === 'shrine') {
       addVoxelBox(g, 1.2, 0.35, 1.2, 0, 0.18, 0, 0x44403c);
       addVoxelBox(g, 0.55, 1.35, 0.55, 0, 1.02, 0, 0x57534e);
-      addVoxelBox(g, 0.42, 0.42, 0.42, 0, 2.0, 0, 0xfacc15, 0xf59e0b, 1.8);
+      addVoxelBox(g, 0.42, 0.42, 0.42, 0, 2.0, 0, 0xfacc15, 0xf59e0b, 2.0);
       this.shrines.push({ id: p.id ?? 'shrine', x: p.x, z: p.z, mesh: g, used: false });
+    } else if (p.kind === 'strongbox') {
+      g = createStrongboxMesh();
+      g.position.set(p.x, 0, p.z);
+      this.events.push({
+        id: p.id ?? 'strongbox',
+        kind: 'strongbox',
+        label: p.label ?? "Coffre-Fort d'Arcaniste [F]",
+        x: p.x,
+        z: p.z,
+        mesh: g,
+        state: 'idle',
+        guardIds: [],
+        timer: 0,
+      });
+    } else if (p.kind === 'breach') {
+      g = createBreachMesh();
+      g.position.set(p.x, 0, p.z);
+      this.events.push({
+        id: p.id ?? 'breach',
+        kind: 'breach',
+        label: p.label ?? 'Brèche du Néant [F]',
+        x: p.x,
+        z: p.z,
+        mesh: g,
+        state: 'idle',
+        guardIds: [],
+        timer: 0,
+      });
+    } else if (p.kind === 'npc_vendor') {
+      g = createNpcBlacksmithMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      this.torchPositions.push({ x: p.x - 1.2, z: p.z - 0.4 });
+      this.events.push({
+        id: p.id ?? 'npc-vendor',
+        kind: 'npc_vendor',
+        label: p.label ?? 'Forge-Toutou [F]',
+        x: p.x,
+        z: p.z,
+        mesh: g,
+        state: 'idle',
+        guardIds: [],
+        timer: 0,
+      });
+    } else if (p.kind === 'map_device') {
+      g = createMapDeviceMesh(isHideout);
+      g.position.set(p.x, 0, p.z);
+      this.events.push({
+        id: p.id ?? 'map-device',
+        kind: 'map_device',
+        label: p.label ?? 'Portail de Campagne [F]',
+        x: p.x,
+        z: p.z,
+        mesh: g,
+        state: 'idle',
+        guardIds: [],
+        timer: 0,
+      });
+    } else if (p.kind === 'campfire') {
+      g = createCampfireMesh();
+      g.position.set(p.x, 0, p.z);
+      this.torchPositions.push({ x: p.x, z: p.z });
     }
 
     this.worldGroup.add(g);
@@ -520,19 +699,17 @@ export class DungeonRenderer {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
 
-    // Gothic Voxel Archway
     addVoxelBox(g, 0.45, 2.8, 0.45, -1.25, 1.4, 0, 0x3b3545);
     addVoxelBox(g, 0.45, 2.8, 0.45, 1.25, 1.4, 0, 0x3b3545);
     addVoxelBox(g, 3.1, 0.45, 0.55, 0, 2.9, 0, 0x524961);
 
-    // Swirling Portal Core
     const swirl = new THREE.Mesh(
       new THREE.PlaneGeometry(2.0, 2.5),
       new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.85,
       })
     );
     swirl.name = 'portal_swirl';
@@ -541,7 +718,7 @@ export class DungeonRenderer {
 
     const floorRing = new THREE.Mesh(
       new THREE.RingGeometry(1.3, 1.85, 28),
-      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
     );
     floorRing.rotation.x = -Math.PI / 2;
     floorRing.position.y = 0.08;
@@ -551,7 +728,30 @@ export class DungeonRenderer {
     this.vfxGroup.add(g);
   }
 
-  // ============== 3D VOXEL VFX HELPERS ==============
+  /** Persistent blood, toxic ichor, or scorch splatters on the dungeon floor (like image_2!) */
+  public spawnGroundDecal(x: number, z: number, colorHex: number, size = 1.0): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(DECAL_GEO, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.rotation.z = Math.random() * Math.PI * 2;
+    const s = size * (0.7 + Math.random() * 0.65);
+    mesh.scale.set(s, s * (0.65 + Math.random() * 0.45), 1);
+    mesh.position.set(x + (Math.random() - 0.5) * 0.4, 0.045, z + (Math.random() - 0.5) * 0.4);
+    this.decalGroup.add(mesh);
+    this.decals.push(mesh);
+
+    if (this.decals.length > 140) {
+      const oldest = this.decals.shift()!;
+      this.decalGroup.remove(oldest);
+      (oldest.material as THREE.Material).dispose();
+    }
+  }
+
   public spawnVoxelBurst(
     x: number,
     y: number,
@@ -561,7 +761,7 @@ export class DungeonRenderer {
     speed = 5.5,
     size = 0.18
   ): void {
-    const mat = getVoxelMaterial(colorHex, colorHex, 0.45, 0.6);
+    const mat = getVoxelMaterial(colorHex, colorHex, 0.55, 0.55);
     for (let i = 0; i < count; i++) {
       if (this.particles.length > 260) break;
       const mesh = new THREE.Mesh(PARTICLE_BOX, mat);
@@ -589,7 +789,7 @@ export class DungeonRenderer {
       color: colorHex,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -606,7 +806,7 @@ export class DungeonRenderer {
       color: colorHex,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
       depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -639,7 +839,7 @@ export class DungeonRenderer {
     });
     const line = new THREE.Line(geo, mat);
     this.vfxGroup.add(line);
-    this.lightnings.push({ line, life: 0.22, maxLife: 0.22 });
+    this.lightnings.push({ line, life: 0.24, maxLife: 0.24 });
   }
 
   public syncTelegraphZone(
@@ -656,14 +856,14 @@ export class DungeonRenderer {
       group.position.set(x, 0.09, z);
       const outer = new THREE.Mesh(
         new THREE.RingGeometry(radius * 0.9, radius, 28),
-        new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+        new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
       );
       outer.rotation.x = -Math.PI / 2;
       group.add(outer);
 
       const fill = new THREE.Mesh(
         new THREE.CircleGeometry(radius, 28),
-        new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.32 })
+        new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.34 })
       );
       fill.rotation.x = -Math.PI / 2;
       fill.scale.setScalar(0.05);
@@ -691,7 +891,24 @@ export class DungeonRenderer {
       f.scale.set(0.32 * s, 0.44 * s, 0.32 * s);
     }
 
-    // Snap dynamic 3D PointLights onto the 6 closest dungeon torches for warm amber pools!
+    // Rotate Atlas Map Device core
+    for (const ev of this.events) {
+      const core = ev.mesh.getObjectByName('map_device_core');
+      if (core) {
+        core.rotation.y += dt * 1.8;
+        core.rotation.x += dt * 1.1;
+      }
+    }
+
+    // Click-to-Move marker fade
+    if (this.moveMarkerTimer > 0) {
+      this.moveMarkerTimer -= dt;
+      this.moveMarker.scale.setScalar(0.75 + (this.moveMarkerTimer / 0.45) * 0.55);
+      (this.moveMarker.material as THREE.MeshBasicMaterial).opacity = Math.max(0, this.moveMarkerTimer / 0.45);
+      if (this.moveMarkerTimer <= 0) this.moveMarker.visible = false;
+    }
+
+    // Snap 6 dynamic flickering PointLights to nearest torches
     if (this.torchPositions.length > 0) {
       const sorted = this.torchPositions
         .map((tp, idx) => ({
@@ -714,15 +931,11 @@ export class DungeonRenderer {
       }
     }
 
-    // Animate exit portal
     if (this.portalGroup) {
       const swirl = this.portalGroup.getObjectByName('portal_swirl');
-      if (swirl) {
-        swirl.scale.x = 0.92 + Math.sin(time * 5) * 0.08;
-      }
+      if (swirl) swirl.scale.x = 0.92 + Math.sin(time * 5) * 0.08;
     }
 
-    // Voxel particles with gravity + floor bounce
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -747,7 +960,6 @@ export class DungeonRenderer {
       p.mesh.scale.multiplyScalar(0.97 + ratio * 0.03);
     }
 
-    // Rings
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
       r.life -= dt;
@@ -761,10 +973,9 @@ export class DungeonRenderer {
       const prog = 1 - r.life / r.maxLife;
       const eased = 1 - Math.pow(1 - prog, 3);
       r.mesh.scale.setScalar(0.3 + eased * r.maxScale);
-      (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.9;
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.92;
     }
 
-    // Slashes
     for (let i = this.slashes.length - 1; i >= 0; i--) {
       const s = this.slashes[i];
       s.life -= dt;
@@ -775,10 +986,9 @@ export class DungeonRenderer {
         this.slashes.splice(i, 1);
         continue;
       }
-      (s.mesh.material as THREE.MeshBasicMaterial).opacity = (s.life / s.maxLife) * 0.85;
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = (s.life / s.maxLife) * 0.88;
     }
 
-    // Lightning bolts
     for (let i = this.lightnings.length - 1; i >= 0; i--) {
       const l = this.lightnings[i];
       l.life -= dt;
@@ -794,6 +1004,6 @@ export class DungeonRenderer {
   }
 
   public render(): void {
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
   }
 }
