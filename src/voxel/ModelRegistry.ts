@@ -36,6 +36,10 @@ interface ModelSpec {
 export const AVAILABLE_GLB_MODELS = new Set<ModelKey>([
   'corgi_hero',
   'npc_blacksmith',
+  'skeleton',
+  'cultist',
+  'golem',
+  'boss_malakai',
 ]);
 
 const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
@@ -365,7 +369,7 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
       for (const m of mats) {
         if (m instanceof THREE.MeshStandardMaterial) {
           // Many AI-generated GLBs omit metallicFactor, causing glTF to default to metalness=1.0 (pitch dark without IBL!)
-          if (!m.metalnessMap && m.metalness > 0.75) {
+          if (!m.metalnessMap && m.metalness >= 0.98) {
             m.metalness = 0.16;
           }
           if (!m.roughnessMap && m.roughness > 0.95) {
