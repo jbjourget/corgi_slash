@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { MonsterKind, Rarity, WeaponKind } from '../types';
 import { RARITY_META } from '../types';
 import { getSharedPropMaterials } from './VoxelTextures';
-import { trySwapWithGlb } from './ModelRegistry';
+import { GlbAnimator, trySwapWithGlb, type GlbAnimInput } from './ModelRegistry';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -90,6 +90,7 @@ export interface CorgiVoxelRig {
   rebuildWeapon: (kind: WeaponKind, rarity: Rarity) => void;
   rebuildGear: (helmetColor: number, armorColor: number, collarRarity: Rarity) => void;
   setHitFlash: (flashing: boolean) => void;
+  updateGlbAnim: (input: GlbAnimInput) => boolean;
 }
 
 function buildWeaponMesh(kind: WeaponKind, rarity: Rarity): THREE.Group {
@@ -260,7 +261,16 @@ export function createCorgiRig(
   rebuildGear(helmetColor, armorColor, 'common');
 
   // Swap body with custom corgi_hero.glb if present in public/models/ (keeps dynamic equipped weapon!)
-  trySwapWithGlb('corgi_hero', bodyGroup, 1.0, ['weapon_pivot']);
+  let glbAnimator: GlbAnimator | null = null;
+  trySwapWithGlb('corgi_hero', bodyGroup, 1.0, ['weapon_pivot'], ({ object, animations }) => {
+    glbAnimator = new GlbAnimator(object, animations);
+  });
+
+  const updateGlbAnim = (input: GlbAnimInput): boolean => {
+    if (!glbAnimator) return false;
+    glbAnimator.update(input);
+    return true;
+  };
 
   const flashMat = getVoxelMaterial(0xffffff, 0xff4444, 0.9);
   const originalMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
@@ -298,6 +308,7 @@ export function createCorgiRig(
     rebuildWeapon,
     rebuildGear,
     setHitFlash,
+    updateGlbAnim,
   };
 }
 
@@ -306,6 +317,7 @@ export interface MonsterVoxelRig {
   body: THREE.Group;
   weaponArm: THREE.Group;
   setHitFlash: (flashing: boolean) => void;
+  updateGlbAnim: (input: GlbAnimInput) => boolean;
 }
 
 export function createMonsterRig(
@@ -504,9 +516,18 @@ export function createMonsterRig(
   };
 
   // Swap with custom public/models/<kind>.glb if available (inherits rarity scale, aura ring, shadows & hit-flash!)
-  trySwapWithGlb(kind, body, 1.0);
+  let glbAnimator: GlbAnimator | null = null;
+  trySwapWithGlb(kind, body, 1.0, [], ({ object, animations }) => {
+    glbAnimator = new GlbAnimator(object, animations);
+  });
 
-  return { root, body, weaponArm, setHitFlash };
+  const updateGlbAnim = (input: GlbAnimInput): boolean => {
+    if (!glbAnimator) return false;
+    glbAnimator.update(input);
+    return true;
+  };
+
+  return { root, body, weaponArm, setHitFlash, updateGlbAnim };
 }
 
 export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false, customColorHex?: number): THREE.Group {
@@ -610,7 +631,9 @@ export function createNpcBlacksmithMesh(): THREE.Group {
   addVoxelBox(g, 0.18, 0.3, 0.14, -0.22, 1.38, 0.44, 0xc26520);
   addVoxelBox(g, 0.18, 0.3, 0.14, 0.22, 1.38, 0.44, 0xc26520);
   addVoxelBox(g, 0.58, 0.14, 0.16, 0, 1.16, 0.7, 0xfacc15, 0xf59e0b, 0.9); // brass goggles
-  trySwapWithGlb('npc_blacksmith', g, 1.0);
+  trySwapWithGlb('npc_blacksmith', g, 1.0, [], ({ object, animations }) => {
+    g.userData.glbAnimator = new GlbAnimator(object, animations);
+  });
   return g;
 }
 

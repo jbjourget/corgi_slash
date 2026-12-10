@@ -64,7 +64,9 @@ export class Monster {
   public attackTimer = 0.6;
   public slamFreezeTimer = 0;
   public swingAnimTimer = 0;
+  public swingAnimDuration = 0.28;
   public animPhase = Math.random() * Math.PI * 2;
+  private animTime = Math.random() * 10;
 
   private bossPattern = 0;
   private bossSpiral = 0;
@@ -201,6 +203,7 @@ export class Monster {
     if (this.dead) return;
 
     this.animPhase += dt * 9;
+    this.animTime += dt;
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     this.stunTimer = Math.max(0, this.stunTimer - dt);
     this.slamFreezeTimer = Math.max(0, this.slamFreezeTimer - dt);
@@ -250,6 +253,7 @@ export class Monster {
         if (this.attackTimer <= 0 && dist < 13) {
           const baseAngle = Math.atan2(dx, dz);
           const color = this.kind === 'voidling' ? 0xf43f5e : 0xc026d3;
+          this.swingAnimDuration = 0.28;
           this.swingAnimTimer = 0.28;
           if (this.kind === 'voidling') {
             for (const off of [-0.22, 0, 0.22]) {
@@ -282,11 +286,13 @@ export class Monster {
           nextX += nx * this.speed * dt;
           nextZ += nz * this.speed * dt;
         } else if (this.attackTimer <= 0) {
+          this.swingAnimDuration = 0.24;
           this.swingAnimTimer = 0.24;
           cb.onMeleeHitPlayer(this.damage, this.x, this.z);
           this.attackTimer = 0.85;
         }
         if (dist > 4.0 && dist < 8.5 && this.attackTimer <= 0) {
+          this.swingAnimDuration = 0.24;
           this.swingAnimTimer = 0.24;
           cb.onSpawnEnemyProjectile(this.x, this.z, Math.atan2(dx, dz), 9.5, this.damage * 0.85, 0x4ade80);
           this.attackTimer = 2.1;
@@ -297,6 +303,7 @@ export class Monster {
           nextX += nx * this.speed * dt;
           nextZ += nz * this.speed * dt;
         } else if (this.attackTimer <= 0) {
+          this.swingAnimDuration = 0.28;
           this.swingAnimTimer = 0.28;
           cb.onMeleeHitPlayer(this.damage, this.x, this.z);
           this.attackTimer = 0.9;
@@ -310,28 +317,54 @@ export class Monster {
 
     this.swingAnimTimer = Math.max(0, this.swingAnimTimer - dt);
 
+    const prevX = this.x;
+    const prevZ = this.z;
     const resolved = resolveDungeonMove(dungeon, this.x, this.z, nextX, nextZ, this.radius);
     this.x = resolved.x;
     this.z = resolved.z;
 
-    // Update 3D voxel rig + articulated weapon wind-up/chop animation
+    const movedDist = Math.hypot(this.x - prevX, this.z - prevZ);
+    const isMoving = this.aggroed && this.stunTimer <= 0 && this.slamFreezeTimer <= 0 && movedDist > dt * 0.25;
+    const attackProgress =
+      this.swingAnimTimer > 0
+        ? Math.min(1, Math.max(0, 1 - this.swingAnimTimer / Math.max(0.05, this.swingAnimDuration)))
+        : 0;
+    const windupProgress =
+      this.slamFreezeTimer > 0 ? Math.min(1, Math.max(0, 1 - this.slamFreezeTimer / 1.0)) : 0;
+
+    // Update 3D rig (GLB AnimationMixer/procedural fallback OR articulated voxel rig)
     this.rig.root.position.set(this.x, 0, this.z);
     if (this.aggroed) {
       this.rig.root.rotation.y = Math.atan2(dx, dz);
-      this.rig.body.position.y = Math.abs(Math.sin(this.animPhase)) * 0.1;
-    } else {
-      this.rig.body.position.y = Math.sin(this.animPhase * 0.35) * 0.03;
     }
 
-    if (this.slamFreezeTimer > 0) {
-      // Raise bone club high overhead while telegraphing slam!
-      const prog = 1 - this.slamFreezeTimer / 1.0;
-      this.rig.weaponArm.rotation.x = prog < 0.85 ? -1.45 * (prog / 0.85) : 0.7;
-    } else if (this.swingAnimTimer > 0) {
-      const prog = 1 - this.swingAnimTimer / 0.28;
-      this.rig.weaponArm.rotation.x = -1.2 + Math.sin(prog * Math.PI) * 2.1;
+    const glbActive = this.rig.updateGlbAnim({
+      dt,
+      time: this.animTime,
+      isMoving,
+      walkPhase: this.animPhase,
+      attackProgress,
+      attackDir: 1,
+      windupProgress,
+    });
+
+    if (glbActive) {
+      this.rig.body.position.y = 0;
     } else {
-      this.rig.weaponArm.rotation.x = this.aggroed ? Math.sin(this.animPhase) * 0.22 : 0;
+      if (this.aggroed) {
+        this.rig.body.position.y = Math.abs(Math.sin(this.animPhase)) * 0.1;
+      } else {
+        this.rig.body.position.y = Math.sin(this.animPhase * 0.35) * 0.03;
+      }
+
+      if (this.slamFreezeTimer > 0) {
+        // Raise bone club high overhead while telegraphing slam!
+        this.rig.weaponArm.rotation.x = windupProgress < 0.85 ? -1.45 * (windupProgress / 0.85) : 0.7;
+      } else if (this.swingAnimTimer > 0) {
+        this.rig.weaponArm.rotation.x = -1.2 + Math.sin(attackProgress * Math.PI) * 2.1;
+      } else {
+        this.rig.weaponArm.rotation.x = this.aggroed ? Math.sin(this.animPhase) * 0.22 : 0;
+      }
     }
 
     this.rig.setHitFlash(this.hitFlashTimer > 0);
@@ -351,6 +384,8 @@ export class Monster {
     const enraged = this.hp < this.maxHp * 0.5;
     const pat = this.bossPattern % 3;
     this.bossPattern++;
+    this.swingAnimDuration = 0.34;
+    this.swingAnimTimer = 0.34;
 
     const projColor =
       this.kind === 'boss_gorgath' ? 0x4ade80 : this.kind === 'boss_malphor' ? 0xf43f5e : 0xe879f9;

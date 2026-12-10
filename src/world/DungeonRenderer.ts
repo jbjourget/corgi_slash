@@ -7,6 +7,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { BiomeId } from '../types';
 import type { GeneratedDungeon, PropPlacement } from './DungeonGenerator';
 import { buildChunkedDungeonMeshes, type TerrainChunk } from './VoxelChunkMesher';
+import type { GlbAnimator } from '../voxel/ModelRegistry';
 import {
   addTexturedBox,
   addVoxelBox,
@@ -915,12 +916,16 @@ export class DungeonRenderer {
       f.scale.set(0.32 * s, 0.44 * s, 0.32 * s);
     }
 
-    // Rotate Atlas Map Device core
+    // Rotate Atlas Map Device core & animate idle GLB NPCs (e.g. Forge-Toutou)
     for (const ev of this.events) {
       const core = ev.mesh.getObjectByName('map_device_core');
       if (core) {
         core.rotation.y += dt * 1.8;
         core.rotation.x += dt * 1.1;
+      }
+      const npcAnim = ev.mesh.userData.glbAnimator as GlbAnimator | undefined;
+      if (npcAnim) {
+        npcAnim.update({ dt, time, isMoving: false, walkPhase: 0 });
       }
     }
 

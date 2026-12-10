@@ -674,32 +674,49 @@ export class Player {
     this.x = resolved.x;
     this.z = resolved.z;
 
-    // Update 3D Voxel Corgi Rig transforms & bouncy animations!
+    // Update 3D Corgi Rig transforms (GLB AnimationMixer/procedural fallback OR voxel rig)
     this.rig.root.position.set(this.x, 0, this.z);
     this.rig.root.rotation.y = this.facingAngle;
 
-    const bounce = this.isMoving ? Math.abs(Math.sin(this.walkPhase)) * 0.14 : Math.sin(time * 3.5) * 0.03;
-    this.rig.bodyGroup.position.y = bounce;
+    const attackProgress =
+      this.swingAnimTimer > 0 ? Math.min(1, Math.max(0, 1 - this.swingAnimTimer / 0.18)) : 0;
 
-    // Animated stubby voxel legs
-    const legSwing = this.isMoving ? Math.sin(this.walkPhase) * 0.55 : 0;
-    this.rig.legs[0].rotation.x = legSwing;
-    this.rig.legs[1].rotation.x = -legSwing;
-    this.rig.legs[2].rotation.x = -legSwing;
-    this.rig.legs[3].rotation.x = legSwing;
+    const glbActive = this.rig.updateGlbAnim({
+      dt,
+      time,
+      isMoving: this.isMoving,
+      isDashing: this.dashTimer > 0,
+      walkPhase: this.walkPhase,
+      attackProgress,
+      attackDir: this.swingDir,
+    });
 
-    // Bouncy pointed ears & happy tail wag!
-    const earJiggle = this.isMoving ? Math.sin(this.walkPhase) * 0.18 : Math.sin(time * 3.2) * 0.04;
-    this.rig.earL.rotation.z = 0.12 + earJiggle;
-    this.rig.earR.rotation.z = -0.12 - earJiggle;
-    this.rig.tail.rotation.y = Math.sin(time * (this.isMoving ? 18 : 7)) * 0.45;
+    if (glbActive) {
+      // GlbAnimator drives breathing, waddle, bounce, wind-up/lunge & squash-and-stretch on the GLB root
+      this.rig.bodyGroup.position.y = 0;
+    } else {
+      const bounce = this.isMoving ? Math.abs(Math.sin(this.walkPhase)) * 0.14 : Math.sin(time * 3.5) * 0.03;
+      this.rig.bodyGroup.position.y = bounce;
 
-    // Weapon swing animation
+      // Animated stubby voxel legs
+      const legSwing = this.isMoving ? Math.sin(this.walkPhase) * 0.55 : 0;
+      this.rig.legs[0].rotation.x = legSwing;
+      this.rig.legs[1].rotation.x = -legSwing;
+      this.rig.legs[2].rotation.x = -legSwing;
+      this.rig.legs[3].rotation.x = legSwing;
+
+      // Bouncy pointed ears & happy tail wag!
+      const earJiggle = this.isMoving ? Math.sin(this.walkPhase) * 0.18 : Math.sin(time * 3.2) * 0.04;
+      this.rig.earL.rotation.z = 0.12 + earJiggle;
+      this.rig.earR.rotation.z = -0.12 - earJiggle;
+      this.rig.tail.rotation.y = Math.sin(time * (this.isMoving ? 18 : 7)) * 0.45;
+    }
+
+    // Dynamic equipped weapon swing animation (preserved alongside GLB hero!)
     if (this.swingAnimTimer > 0) {
-      const prog = 1 - this.swingAnimTimer / 0.18;
       const start = -this.swingDir * 1.15;
       const end = this.swingDir * 1.15;
-      const eased = 1 - Math.pow(1 - prog, 3);
+      const eased = 1 - Math.pow(1 - attackProgress, 3);
       this.rig.weaponPivot.rotation.y = start + (end - start) * eased;
     } else {
       this.rig.weaponPivot.rotation.y = -this.swingDir * 0.22;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { getTextureAnisotropy } from './VoxelTextures';
 
 export type ModelKey =
@@ -57,10 +58,274 @@ const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
   strongbox: { targetHeight: 1.15, rotY: 0 },
 };
 
+export interface GlbPrototype {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+export interface GlbInstance {
+  object: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+export interface GlbAnimInput {
+  dt: number;
+  time: number;
+  isMoving: boolean;
+  isDashing?: boolean;
+  walkPhase: number;
+  /** 0..1 progress during an active attack swing (0 = not attacking) */
+  attackProgress?: number;
+  /** +1 or -1 alternating swing twist direction */
+  attackDir?: number;
+  /** 0..1 progress during a telegraphed heavy wind-up (e.g. Golem slam) */
+  windupProgress?: number;
+}
+
+type AnimStateName = 'idle' | 'walk' | 'attack';
+
+function findClip(clips: THREE.AnimationClip[], pattern: RegExp): THREE.AnimationClip | null {
+  return clips.find((c) => pattern.test(c.name)) ?? null;
+}
+
+/**
+ * Drives a cloned `.glb` model with either:
+ * 1) Native skeletal/keyframe animations via `THREE.AnimationMixer` + smooth `crossFadeTo`, OR
+ * 2) Expressive procedural fallback (idle breathing, walk waddle & bounce, attack wind-up/lunge & squash-and-stretch)
+ *    for static `.glb` models (`animations.length === 0`, e.g. `corgi_hero.glb`, `npc_blacksmith.glb`).
+ */
+export class GlbAnimator {
+  public readonly root: THREE.Group;
+  public readonly hasSkeletalAnims: boolean;
+
+  private readonly baseScale: THREE.Vector3;
+  private readonly phaseOffset: number;
+
+  private mixer: THREE.AnimationMixer | null = null;
+  private actions: Partial<Record<AnimStateName, THREE.AnimationAction>> = {};
+  private currentState: AnimStateName | null = null;
+  private activeAction: THREE.AnimationAction | null = null;
+  private prevAttackProgress = 0;
+
+  // Smoothed procedural channels
+  private curPosY = 0;
+  private curPosZ = 0;
+  private curRotX = 0;
+  private curRotY = 0;
+  private curRotZ = 0;
+  private curScaleY = 1;
+  private curScaleXZ = 1;
+
+  constructor(root: THREE.Group, animations: THREE.AnimationClip[]) {
+    this.root = root;
+    this.baseScale = root.scale.clone();
+    this.phaseOffset = Math.random() * Math.PI * 2;
+    this.hasSkeletalAnims = animations.length > 0;
+
+    if (this.hasSkeletalAnims) {
+      this.mixer = new THREE.AnimationMixer(root);
+
+      const idleClip =
+        findClip(animations, /idle|stand|breath|wait|rest/i) ?? animations[0] ?? null;
+      const walkClip = findClip(
+        animations,
+        /walk|run|move|locomot|sprint|gallop|trot|crawl/i
+      );
+      const attackClip = findClip(
+        animations,
+        /attack|slash|hit|swing|bite|cast|strike|punch|chop|slam/i
+      );
+
+      if (idleClip) {
+        this.actions.idle = this.mixer.clipAction(idleClip);
+      }
+      if (walkClip) {
+        this.actions.walk = this.mixer.clipAction(walkClip);
+      }
+      if (attackClip) {
+        const act = this.mixer.clipAction(attackClip);
+        act.setLoop(THREE.LoopOnce, 1);
+        act.clampWhenFinished = false;
+        this.actions.attack = act;
+      }
+
+      if (this.actions.idle) {
+        this.actions.idle.play();
+        this.activeAction = this.actions.idle;
+        this.currentState = 'idle';
+      }
+    }
+  }
+
+  private transitionTo(state: AnimStateName, fadeDuration: number, forceRestart = false): void {
+    const next = this.actions[state];
+    if (!next) return;
+    if (this.currentState === state && !forceRestart) return;
+
+    next.enabled = true;
+    next.setEffectiveWeight(1);
+    if (forceRestart || state === 'attack') {
+      next.reset();
+    }
+
+    if (this.activeAction && this.activeAction !== next) {
+      next.play();
+      this.activeAction.crossFadeTo(next, fadeDuration, true);
+    } else {
+      next.play();
+    }
+
+    this.activeAction = next;
+    this.currentState = state;
+  }
+
+  public update(input: GlbAnimInput): void {
+    const dt = Math.min(0.1, Math.max(0, input.dt));
+    const attackProg = input.attackProgress ?? 0;
+    const windupProg = input.windupProgress ?? 0;
+    const attackDir = input.attackDir ?? 1;
+    const isAttacking = attackProg > 0;
+    const isFreshAttack = isAttacking && (this.prevAttackProgress <= 0 || attackProg < this.prevAttackProgress);
+    this.prevAttackProgress = attackProg;
+
+    if (this.mixer) {
+      if (isAttacking && this.actions.attack) {
+        this.transitionTo('attack', 0.07, isFreshAttack);
+      } else if (input.isMoving && this.actions.walk) {
+        this.transitionTo('walk', 0.14);
+        this.actions.walk.timeScale = input.isDashing ? 1.55 : 1.0;
+      } else if (this.actions.idle) {
+        this.transitionTo('idle', 0.18);
+      }
+
+      this.mixer.update(dt);
+
+      // If skeletal model has Idle/Walk clips but no dedicated Attack clip, layer a crisp lunge & squash-stretch!
+      if (!this.actions.attack) {
+        this.applyProceduralMotion(dt, input.time, false, false, input.walkPhase, attackProg, attackDir, windupProg, true);
+      }
+      return;
+    }
+
+    // Static GLB procedural animation fallback (breathing, waddle, run bounce, wind-up + lunge + squash & stretch)
+    this.applyProceduralMotion(
+      dt,
+      input.time,
+      input.isMoving,
+      Boolean(input.isDashing),
+      input.walkPhase,
+      attackProg,
+      attackDir,
+      windupProg,
+      false
+    );
+  }
+
+  private applyProceduralMotion(
+    dt: number,
+    time: number,
+    isMoving: boolean,
+    isDashing: boolean,
+    walkPhase: number,
+    attackProg: number,
+    attackDir: number,
+    windupProg: number,
+    attackOverlayOnly: boolean
+  ): void {
+    let targetPosY = 0;
+    let targetPosZ = 0;
+    let targetRotX = 0;
+    let targetRotY = 0;
+    let targetRotZ = 0;
+    let targetScaleY = 1;
+    let targetScaleXZ = 1;
+
+    if (!attackOverlayOnly) {
+      if (isMoving) {
+        const waddle = Math.sin(walkPhase);
+        const hop = Math.abs(Math.sin(walkPhase));
+        targetPosY = hop * (isDashing ? 0.22 : 0.14);
+        targetRotZ = waddle * (isDashing ? 0.14 : 0.105);
+        targetRotX = isDashing ? 0.25 : 0.09;
+        // Squash on footstrike, stretch at apex
+        targetScaleY = 1 + (hop - 0.45) * (isDashing ? 0.16 : 0.11);
+        targetScaleXZ = 1 / Math.sqrt(Math.max(0.75, targetScaleY));
+      } else {
+        // Soft idle breathing (anchored at feet y = 0!)
+        const breath = Math.sin(time * 2.9 + this.phaseOffset);
+        targetScaleY = 1 + breath * 0.032;
+        targetScaleXZ = 1 - breath * 0.015;
+        targetRotZ = Math.sin(time * 1.45 + this.phaseOffset) * 0.018;
+      }
+    }
+
+    // Telegraphed heavy wind-up & slam (e.g. Golem)
+    if (windupProg > 0) {
+      if (windupProg < 0.85) {
+        const w = windupProg / 0.85;
+        targetRotX = -0.34 * w;
+        targetPosZ = -0.18 * w;
+        targetScaleY = 1 - 0.14 * w;
+        targetScaleXZ = 1 + 0.09 * w;
+      } else {
+        const s = (windupProg - 0.85) / 0.15;
+        targetRotX = -0.34 + 0.72 * s;
+        targetPosZ = -0.18 + 0.44 * s;
+        targetScaleY = 0.84;
+        targetScaleXZ = 1.15;
+      }
+    } else if (attackProg > 0) {
+      // Crisp 3-phase attack: wind-up -> lunge & stretch -> squash settle recovery
+      if (attackProg < 0.28) {
+        const p = attackProg / 0.28;
+        targetRotX = -0.2 * p;
+        targetRotY = -attackDir * 0.22 * p;
+        targetPosZ = -0.11 * p;
+        targetScaleY = 1 - 0.09 * p;
+        targetScaleXZ = 1 + 0.06 * p;
+      } else if (attackProg < 0.64) {
+        const p = (attackProg - 0.28) / 0.36;
+        const ease = 1 - Math.pow(1 - p, 2);
+        targetRotX = -0.2 + 0.44 * ease;
+        targetRotY = attackDir * (-0.22 + 0.46 * ease);
+        targetPosZ = -0.11 + 0.36 * ease;
+        targetPosY += Math.sin(p * Math.PI) * 0.07;
+        targetScaleY = 0.91 + 0.19 * ease;
+        targetScaleXZ = 1.06 - 0.12 * ease;
+      } else {
+        const p = (attackProg - 0.64) / 0.36;
+        const settle = Math.sin(p * Math.PI);
+        targetRotX = 0.24 * (1 - p);
+        targetRotY = attackDir * 0.24 * (1 - p);
+        targetPosZ = 0.25 * (1 - p);
+        targetScaleY = 1 - 0.07 * settle;
+        targetScaleXZ = 1 + 0.05 * settle;
+      }
+    }
+
+    const blend = 1 - Math.exp(-(attackProg > 0 || windupProg > 0 ? 28 : 16) * dt);
+    this.curPosY += (targetPosY - this.curPosY) * blend;
+    this.curPosZ += (targetPosZ - this.curPosZ) * blend;
+    this.curRotX += (targetRotX - this.curRotX) * blend;
+    this.curRotY += (targetRotY - this.curRotY) * blend;
+    this.curRotZ += (targetRotZ - this.curRotZ) * blend;
+    this.curScaleY += (targetScaleY - this.curScaleY) * blend;
+    this.curScaleXZ += (targetScaleXZ - this.curScaleXZ) * blend;
+
+    this.root.position.set(0, this.curPosY, this.curPosZ);
+    this.root.rotation.set(this.curRotX, this.curRotY, this.curRotZ);
+    this.root.scale.set(
+      this.baseScale.x * this.curScaleXZ,
+      this.baseScale.y * this.curScaleY,
+      this.baseScale.z * this.curScaleXZ
+    );
+  }
+}
+
 const BASE_MODEL_URL = `${import.meta.env.BASE_URL}models/`;
 const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-const prototypePromises = new Map<ModelKey, Promise<THREE.Group | null>>();
+const prototypePromises = new Map<ModelKey, Promise<GlbPrototype | null>>();
 
 function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
   const wrapper = new THREE.Group();
@@ -118,7 +383,7 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
   return wrapper;
 }
 
-export function loadGlbPrototype(key: ModelKey): Promise<THREE.Group | null> {
+export function loadGlbPrototype(key: ModelKey): Promise<GlbPrototype | null> {
   if (!AVAILABLE_GLB_MODELS.has(key)) {
     return Promise.resolve(null);
   }
@@ -126,12 +391,15 @@ export function loadGlbPrototype(key: ModelKey): Promise<THREE.Group | null> {
   if (existing) return existing;
 
   const url = `${BASE_MODEL_URL}${key}.glb`;
-  const promise = new Promise<THREE.Group | null>((resolve) => {
+  const promise = new Promise<GlbPrototype | null>((resolve) => {
     gltfLoader.load(
       url,
       (gltf) => {
         const normalized = normalizePrototype(gltf.scene, MODEL_SPECS[key]);
-        resolve(normalized);
+        resolve({
+          scene: normalized,
+          animations: gltf.animations ?? [],
+        });
       },
       undefined,
       (err) => {
@@ -148,13 +416,15 @@ export function loadGlbPrototype(key: ModelKey): Promise<THREE.Group | null> {
 /**
  * Asynchronously swaps procedural fallback meshes inside `container` with a cloned,
  * normalized `.glb` model if listed in AVAILABLE_GLB_MODELS.
+ * Uses `SkeletonUtils.clone` so rigged `SkinnedMesh` characters keep working skeletons!
  * Objects whose `name` is in `keepNames` (e.g. 'weapon_pivot', 'aura_ring') are preserved!
  */
 export function trySwapWithGlb(
   key: ModelKey,
   container: THREE.Group,
   scaleMult = 1.0,
-  keepNames: string[] = []
+  keepNames: string[] = [],
+  onReady?: (instance: GlbInstance) => void
 ): void {
   if (!AVAILABLE_GLB_MODELS.has(key)) return;
   loadGlbPrototype(key).then((proto) => {
@@ -164,9 +434,10 @@ export function trySwapWithGlb(
       if (keepNames.includes(child.name)) continue;
       child.visible = false;
     }
-    const clone = proto.clone(true);
+    const clone = SkeletonUtils.clone(proto.scene) as THREE.Group;
     clone.name = `glb_${key}`;
     clone.scale.multiplyScalar(scaleMult);
     container.add(clone);
+    onReady?.({ object: clone, animations: proto.animations });
   });
 }
