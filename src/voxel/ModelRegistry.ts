@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { getTextureAnisotropy } from './VoxelTextures';
 
 export type ModelKey =
@@ -32,12 +33,13 @@ interface ModelSpec {
  * Keeps console 100% free of 404s for models still using procedural fallbacks!
  */
 export const AVAILABLE_GLB_MODELS = new Set<ModelKey>([
-  // e.g. 'corgi_hero', 'skeleton', 'golem', ...
+  'corgi_hero',
+  'npc_blacksmith',
 ]);
 
 const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
-  corgi_hero: { targetHeight: 1.38, rotY: 0 },
-  npc_blacksmith: { targetHeight: 1.55, rotY: 0 },
+  corgi_hero: { targetHeight: 1.62, rotY: 0 },
+  npc_blacksmith: { targetHeight: 1.88, rotY: 0 },
   skeleton: { targetHeight: 1.85, rotY: 0 },
   zombie: { targetHeight: 1.8, rotY: 0 },
   cultist: { targetHeight: 1.85, rotY: 0 },
@@ -57,6 +59,7 @@ const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
 
 const BASE_MODEL_URL = `${import.meta.env.BASE_URL}models/`;
 const gltfLoader = new GLTFLoader();
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const prototypePromises = new Map<ModelKey, Promise<THREE.Group | null>>();
 
 function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
@@ -96,6 +99,13 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (m instanceof THREE.MeshStandardMaterial) {
+          // Many AI-generated GLBs omit metallicFactor, causing glTF to default to metalness=1.0 (pitch dark without IBL!)
+          if (!m.metalnessMap && m.metalness > 0.75) {
+            m.metalness = 0.16;
+          }
+          if (!m.roughnessMap && m.roughness > 0.95) {
+            m.roughness = 0.74;
+          }
           if (m.map) m.map.anisotropy = aniso;
           if (m.normalMap) m.normalMap.anisotropy = aniso;
           if (m.roughnessMap) m.roughnessMap.anisotropy = aniso;
