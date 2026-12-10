@@ -326,30 +326,29 @@ export class AudioSynth {
       common: [440],
       magic: [523.25, 659.25],
       rare: [587.33, 739.99, 880],
-      legendary: [392, 523.25, 659.25, 783.99, 1046.5],
+      unique: [392, 523.25, 659.25, 783.99, 1046.5],
     };
 
     const notes = chords[rarity];
-    const isLeg = rarity === 'legendary';
+    const isUnique = rarity === 'unique';
 
     notes.forEach((freq, idx) => {
-      const t = now + idx * (isLeg ? 0.075 : 0.05);
+      const t = now + idx * (isUnique ? 0.075 : 0.05);
       const osc = ctx.createOscillator();
-      osc.type = isLeg ? 'triangle' : 'sine';
+      osc.type = isUnique ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(freq, t);
 
       const g = ctx.createGain();
-      g.gain.setValueAtTime(isLeg ? 0.34 : 0.18, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + (isLeg ? 0.75 : 0.32));
+      g.gain.setValueAtTime(isUnique ? 0.34 : 0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + (isUnique ? 0.75 : 0.32));
 
       osc.connect(g);
       g.connect(out);
       osc.start(t);
-      osc.stop(t + (isLeg ? 0.78 : 0.35));
+      osc.stop(t + (isUnique ? 0.78 : 0.35));
     });
 
-    if (isLeg) {
-      // Deep gong resonance for legendary drop
+    if (isUnique) {
       const sub = ctx.createOscillator();
       sub.type = 'sine';
       sub.frequency.setValueAtTime(130.81, now);
@@ -361,6 +360,85 @@ export class AudioSynth {
       sub.start(now);
       sub.stop(now + 0.92);
     }
+  }
+
+  public playBowShot(): void {
+    const audio = this.ensureReady();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.09);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.11);
+  }
+
+  public playFlask(): void {
+    const audio = this.ensureReady();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const notes = [420, 560, 740];
+    notes.forEach((f, i) => {
+      const t = now + i * 0.045;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    });
+  }
+
+  public playPassiveNode(): void {
+    const audio = this.ensureReady();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(523.25, now);
+    osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.12);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  public playPortal(): void {
+    const audio = this.ensureReady();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.45);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.26, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.55);
   }
 
   public playEquip(): void {

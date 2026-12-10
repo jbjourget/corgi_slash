@@ -1,140 +1,275 @@
 export type GameState =
   | 'menu'
   | 'playing'
-  | 'levelup'
   | 'inventory'
+  | 'tree'
   | 'paused'
   | 'victory'
   | 'gameover';
 
-export type Rarity = 'common' | 'magic' | 'rare' | 'legendary';
+export type ClassId = 'marauder' | 'ranger' | 'sorcerer' | 'templar';
 
-export type EquipSlot = 'sword' | 'collar';
+export type WeaponKind = 'greatsword' | 'warhammer' | 'bow' | 'staff';
+
+export type EquipSlot = 'weapon' | 'helmet' | 'armor' | 'collar' | 'ring' | 'boots';
+
+export type Rarity = 'common' | 'magic' | 'rare' | 'unique';
+
+export type BiomeId = 'crypt' | 'wetlands' | 'abyss';
+
+export type MonsterKind =
+  | 'skeleton'
+  | 'zombie'
+  | 'cultist'
+  | 'spider'
+  | 'golem'
+  | 'voidling'
+  | 'boss_malakai'
+  | 'boss_gorgath'
+  | 'boss_malphor';
 
 export interface Vec2 {
   x: number;
   y: number;
 }
 
-export interface Pillar {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  radius: number; // bounding circle approx for smooth collision if needed
-}
-
-export interface Torch {
-  x: number;
-  y: number;
-  wall: 'top' | 'bottom' | 'left' | 'right';
-  phase: number;
-}
-
-export interface SwordStats {
-  damage: number;
-  attackSpeed: number; // multiplier, e.g. 1.0 = base
-  range: number; // cleave radius in px
-}
-
-export interface CollarStats {
-  maxHp: number;
-  moveSpeed: number; // bonus px/s
-  critChance: number; // 0..1 bonus
-  cooldownReduction: number; // 0..0.5 bonus
+export interface ItemAffix {
+  label: string;
+  stat:
+    | 'damage'
+    | 'attackSpeed'
+    | 'maxHp'
+    | 'maxMana'
+    | 'armor'
+    | 'moveSpeed'
+    | 'critChance'
+    | 'critMulti'
+    | 'str'
+    | 'dex'
+    | 'int'
+    | 'lifesteal'
+    | 'cooldownReduction'
+    | 'fireDamage'
+    | 'lightningDamage';
+  value: number;
+  isPercent?: boolean;
 }
 
 export interface EquipmentItem {
   id: string;
   name: string;
+  baseName: string;
   slot: EquipSlot;
+  weaponKind?: WeaponKind;
   rarity: Rarity;
-  level: number;
-  swordStats?: SwordStats;
-  collarStats?: CollarStats;
-  legendaryEffect?: string;
-  legendaryId?: 'bleed' | 'echo_bark' | 'triple_bone' | 'aegis_zoomies';
+  itemLevel: number;
+  baseDamage?: number;
+  baseAttackSpeed?: number;
+  baseArmor?: number;
+  affixes: ItemAffix[];
+  uniqueEffect?: string;
+  uniqueId?: 'excalicorgi' | 'stormcaller_staff' | 'void_piercer' | 'aegis_collar' | 'blood_ring';
 }
 
 export interface GroundLoot {
   id: string;
-  item: EquipmentItem;
+  kind: 'equipment' | 'chaos_orb' | 'gold';
+  item?: EquipmentItem;
+  amount?: number;
   x: number;
-  y: number;
-  spawnTime: number;
+  z: number;
   bobPhase: number;
-  beamAlpha: number;
 }
 
-export interface PassiveDef {
-  id: string;
+export interface FlaskState {
+  id: 'life' | 'mana' | 'quicksilver';
+  name: string;
+  keyLabel: string;
+  charges: number;
+  maxCharges: number;
+  useCost: number;
+  color: string;
+  activeTimer: number;
+}
+
+export interface SkillSlotInfo {
+  slot: 'lmb' | 'rmb' | 'e' | 'r' | 'space';
+  keyLabel: string;
   name: string;
   description: string;
+  manaCost: number;
+  cooldown: number;
   icon: string;
-  maxStacks: number;
+}
+
+export interface ClassDef {
+  id: ClassId;
+  name: string;
+  title: string;
+  archetype: string;
+  description: string;
+  startNodeId: string;
+  weaponKind: WeaponKind;
+  accentColor: string;
+  helmetColor: number;
+  armorColor: number;
+  baseStr: number;
+  baseDex: number;
+  baseInt: number;
+  skills: Record<'lmb' | 'rmb' | 'e' | 'r' | 'space', SkillSlotInfo>;
+}
+
+export type PassiveNodeKind = 'start' | 'small' | 'notable' | 'keystone';
+
+export interface PassiveStatMod {
+  str?: number;
+  dex?: number;
+  int?: number;
+  maxHpFlat?: number;
+  maxHpPct?: number;
+  maxManaFlat?: number;
+  maxManaPct?: number;
+  damagePct?: number;
+  meleeDamagePct?: number;
+  projectileDamagePct?: number;
+  spellDamagePct?: number;
+  attackSpeedPct?: number;
+  moveSpeedPct?: number;
+  critChancePct?: number;
+  critMultiPct?: number;
+  armorFlat?: number;
+  armorPct?: number;
+  lifestealPct?: number;
+  cdrPct?: number;
+  extraProjectiles?: number;
+  aoePct?: number;
+  flaskGainPct?: number;
+  keystone?:
+    | 'resolute_technique'
+    | 'mind_over_matter'
+    | 'blood_magic'
+    | 'storm_heart'
+    | 'point_blank'
+    | 'corgi_frenzy';
+}
+
+export interface PassiveNodeDef {
+  id: string;
+  name: string;
+  kind: PassiveNodeKind;
+  x: number; // tree canvas coords around (0, 0)
+  y: number;
+  icon: string;
   accent: string;
+  description: string[];
+  mods: PassiveStatMod;
+  neighbors: string[];
+  classStart?: ClassId;
 }
 
 export interface PlayerComputedStats {
-  damage: number;
-  attackSpeed: number;
-  range: number;
-  cleaveArc: number;
+  str: number;
+  dex: number;
+  int: number;
   maxHp: number;
+  maxMana: number;
+  hpRegen: number;
+  manaRegen: number;
+  armor: number;
+  damageReduction: number;
+  baseDamage: number;
+  meleeDamage: number;
+  projectileDamage: number;
+  spellDamage: number;
+  attackSpeed: number;
   moveSpeed: number;
   critChance: number;
-  critMultiplier: number;
-  cooldownReduction: number;
+  critMulti: number;
   lifesteal: number;
-  damageReduction: number;
-  pickupRadius: number;
-  barkMultiplier: number;
-  boneMultiplier: number;
-  extraBones: number;
-  lightningOnCrit: number;
-  zoomiesCdr: number;
+  cooldownReduction: number;
+  aoeScale: number;
+  extraProjectiles: number;
+  flaskGainMult: number;
+  // Keystones
+  resoluteTechnique: boolean;
+  mindOverMatter: boolean;
+  bloodMagic: boolean;
+  stormHeart: boolean;
+  pointBlank: boolean;
+  corgiFrenzy: boolean;
+}
+
+export interface ActInfo {
+  actNumber: number; // 1, 2, 3, or 4+ (Atlas Endless)
+  title: string;
+  subtitle: string;
+  biome: BiomeId;
+  bossKind: MonsterKind;
+  bossName: string;
+  bossSubtitle: string;
+  atlasTier?: number;
+  atlasMods?: string[];
+}
+
+export interface CombatLogEntry {
+  id: number;
+  text: string;
+  tone: 'system' | 'loot' | 'rare' | 'unique' | 'combat' | 'quest';
 }
 
 export interface RunStats {
-  waveReached: number;
-  endlessMode: boolean;
+  actReached: number;
+  atlasTierReached: number;
   damageDealt: number;
   enemiesKilled: number;
+  elitesKilled: number;
+  bossesKilled: number;
   critsLanded: number;
   lootFound: number;
-  legendariesFound: number;
+  uniquesFound: number;
   levelReached: number;
   timeSurvived: number;
 }
 
-export type EnemyKind = 'skeleton' | 'cultist' | 'golem' | 'boss';
-
 export const RARITY_META: Record<
   Rarity,
-  { label: string; color: string; glow: string; beamWidth: number }
+  { label: string; color: string; bg: string; border: string; beamHex: number }
 > = {
   common: {
     label: 'Commun',
-    color: '#e2e8f0',
-    glow: 'rgba(226, 232, 240, 0.45)',
-    beamWidth: 12,
+    color: '#e5e7eb',
+    bg: 'rgba(20, 20, 26, 0.92)',
+    border: '#9ca3af',
+    beamHex: 0xe5e7eb,
   },
   magic: {
     label: 'Magique',
-    color: '#60a5fa',
-    glow: 'rgba(96, 165, 250, 0.55)',
-    beamWidth: 16,
+    color: '#7aa2ff',
+    bg: 'rgba(15, 22, 42, 0.94)',
+    border: '#60a5fa',
+    beamHex: 0x60a5fa,
   },
   rare: {
     label: 'Rare',
-    color: '#facc15',
-    glow: 'rgba(250, 204, 21, 0.65)',
-    beamWidth: 20,
+    color: '#fde047',
+    bg: 'rgba(34, 28, 12, 0.95)',
+    border: '#eab308',
+    beamHex: 0xfacc15,
   },
-  legendary: {
-    label: 'Légendaire',
+  unique: {
+    label: 'Unique',
     color: '#fb923c',
-    glow: 'rgba(251, 146, 60, 0.85)',
-    beamWidth: 28,
+    bg: 'rgba(42, 20, 10, 0.96)',
+    border: '#f97316',
+    beamHex: 0xf97316,
   },
+};
+
+export const SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon: 'Arme',
+  helmet: 'Casque',
+  armor: 'Armure',
+  collar: 'Collier Runique',
+  ring: 'Anneau',
+  boots: 'Bottes',
 };

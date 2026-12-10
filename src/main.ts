@@ -1,761 +1,1319 @@
 import './style.css';
+import * as THREE from 'three';
 import {
   RARITY_META,
+  type ClassId,
+  type CombatLogEntry,
   type GameState,
-  type PassiveDef,
+  type GroundLoot,
+  type MonsterKind,
   type RunStats,
 } from './types';
 import { Input } from './core/Input';
 import { AudioSynth } from './core/Audio';
-import { Camera } from './core/Camera';
-import { Arena } from './systems/Arena';
-import { ParticleSystem } from './systems/Particles';
-import { LootSystem, PASSIVE_POOL } from './systems/LootSystem';
-import { WaveManager } from './systems/WaveManager';
-import { Corgi } from './entities/Corgi';
-import { Enemy } from './entities/Enemy';
-import { ProjectileManager, type TelegraphedZone } from './entities/Projectile';
+import { generateEquipmentItem } from './data/Items';
+import { addVoxelBox, createLootBeamMesh } from './voxel/VoxelModels';
+import {
+  generateDungeon,
+  getActInfo,
+  isWalkable,
+  revealFogOfWar,
+  type GeneratedDungeon,
+} from './world/DungeonGenerator';
+import { DungeonRenderer } from './world/DungeonRenderer';
+import { Player } from './entities/Player';
+import { Monster } from './entities/Monster';
+import { HUD, type FloatingDamageView, type GroundLootView } from './ui/HUD';
+import { PassiveTreeUI } from './ui/PassiveTreeUI';
 
-import { HUD } from './ui/HUD';
+interface Projectile3D {
+  id: number;
+  owner: 'player' | 'enemy';
+  kind: 'arrow' | 'bone' | 'void_orb' | 'lightning_arrow' | 'enemy_orb';
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  radius: number;
+  damage: number;
+  isCrit: boolean;
+  pierce: boolean;
+  life: number;
+  hitIds: Set<number>;
+  mesh: THREE.Group;
+}
 
-class Game {
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
+interface TelegraphZone3D {
+  id: number;
+  x: number;
+  z: number;
+  radius: number;
+  elapsed: number;
+  duration: number;
+  damage: number;
+  colorHex: number;
+  owner: 'enemy' | 'player_holy' | 'player_rain';
+  tickTimer: number;
+}
+
+interface FloatingDamage3D {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  text: string;
+  color: string;
+  size: number;
+  life: number;
+  maxLife: number;
+}
+
+let seqId = 1;
+
+class PathOfCorgiGame {
+  private renderer3d: DungeonRenderer;
   private input: Input;
   private audio = new AudioSynth();
-  private camera = new Camera();
-  private arena = new Arena();
-  private particles = new ParticleSystem();
-  private lootSystem = new LootSystem();
-  private waveManager = new WaveManager();
-  private projectiles = new ProjectileManager();
-  private player = new Corgi();
-  private enemies: Enemy[] = [];
+  private player: Player;
+  private dungeon: GeneratedDungeon;
+  private monsters: Monster[] = [];
+  private projectiles: Projectile3D[] = [];
+  private zones: TelegraphZone3D[] = [];
+  private groundLoot: GroundLoot[] = [];
+  private lootMeshes = new Map<string, THREE.Group>();
+  private floatingDamages: FloatingDamage3D[] = [];
+  private combatLog: CombatLogEntry[] = [];
+
   private hud: HUD;
+  private passiveTreeUI: PassiveTreeUI;
 
   private state: GameState = 'menu';
+  private selectedClass: ClassId = 'templar';
+  private currentAct = 1;
+  private atlasTier = 0;
+  private bossDefeated = false;
+  private portalOpen = false;
+  private zoneBannerTimer = 0;
+  private targetElite: Monster | null = null;
   private time = 0;
-  private lastTimestamp = 0;
-  private autoLoot = false;
-  private levelUpChoices: PassiveDef[] = [];
-  private pendingWaveDelay = 0;
-
+  private lastTs = 0;
   private runStats: RunStats = this.freshStats();
 
   constructor() {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
     const hudRoot = document.getElementById('hud-root') as HTMLElement | null;
-    if (!canvas || !hudRoot) {
-      throw new Error('Canvas or HUD root missing from index.html');
-    }
-    this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not acquire 2D rendering context');
-    this.ctx = ctx;
+    if (!canvas || !hudRoot) throw new Error('Missing #game-canvas or #hud-root');
 
-    this.input = new Input(this.canvas);
+    this.renderer3d = new DungeonRenderer(canvas);
+    this.input = new Input(canvas);
+    this.player = new Player(this.selectedClass);
+    this.dungeon = generateDungeon(getActInfo(1));
+
+    this.passiveTreeUI = new PassiveTreeUI(
+      (nodeId) => {
+        if (this.player.allocatePassive(nodeId)) {
+          this.audio.playPassiveNode();
+          this.pushLog(`Passif alloué ! (${this.player.passivePoints} pt restant)`, 'quest');
+        }
+      },
+      () => this.closeTree()
+    );
+
     this.hud = new HUD(hudRoot, {
-      onStartGame: () => this.startNewRun(),
-      onRestart: () => this.startNewRun(),
-      onContinueEndless: () => this.startEndlessMode(),
+      onSelectClass: (id) => {
+        this.selectedClass = id;
+        this.player.reset(id, this.dungeon.startPos.x, this.dungeon.startPos.z);
+        this.hud.forceRefreshModal();
+      },
+      onStartGame: () => this.startCampaign(),
+      onRestart: () => this.startCampaign(),
+      onEnterAtlas: () => this.enterAtlasLevel(1),
       onResume: () => {
         if (this.state === 'inventory' || this.state === 'paused') {
           this.state = 'playing';
+          this.hud.forceRefreshModal();
         }
       },
-      onOpenInventory: () => {
-        if (this.state === 'playing') this.state = 'inventory';
-        else if (this.state === 'inventory') this.state = 'playing';
-      },
+      onToggleInventory: () => this.toggleInventory(),
+      onToggleTree: () => this.toggleTree(),
       onToggleMute: () => {
         this.audio.toggleMute();
       },
-      onSelectPassive: (id) => this.applyPassiveChoice(id),
-      onEquipFromBag: (itemId) => this.equipFromBag(itemId),
-      onEquipGroundLoot: (lootId) => this.equipGroundLoot(lootId),
-      onToggleAutoLoot: (enabled) => {
-        this.autoLoot = enabled;
-        this.hud.forceRefreshModal();
+      onUseFlask: (idx) => this.triggerFlask(idx),
+      onPickupLoot: (lootId) => this.pickupLootById(lootId),
+      onEquipBagItem: (itemId) => {
+        const eq = this.player.equipFromBackpack(itemId);
+        if (eq) {
+          this.audio.playEquip();
+          this.pushLog(`Équipé : ${eq.name}`, eq.rarity === 'unique' ? 'unique' : 'loot');
+          this.hud.forceRefreshModal();
+        }
+      },
+      onChaosBagItem: (itemId) => {
+        const rolled = this.player.applyChaosOrbToBagItem(itemId);
+        if (rolled) {
+          this.audio.playLootDrop('rare');
+          this.pushLog(`Orbe du Chaos → ${rolled.name}`, 'rare');
+          this.hud.forceRefreshModal();
+        }
+      },
+      onSalvageBagItem: (itemId) => {
+        const gold = this.player.salvageBagItem(itemId);
+        if (gold > 0) {
+          this.audio.playXpPickup();
+          this.pushLog(`Objet vendu : +${gold} Or`, 'system');
+          this.hud.forceRefreshModal();
+        }
       },
       onReturnMenu: () => {
+        this.closeTree();
         this.state = 'menu';
-        this.resetWorldForBackdrop();
+        this.loadLevel(1, 0, true);
+        this.hud.forceRefreshModal();
       },
     });
 
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
 
-    this.resetWorldForBackdrop();
-    this.lastTimestamp = performance.now();
+    this.loadLevel(1, 0, true);
+    this.lastTs = performance.now();
     requestAnimationFrame((ts) => this.loop(ts));
   }
 
   private freshStats(): RunStats {
     return {
-      waveReached: 1,
-      endlessMode: false,
+      actReached: 1,
+      atlasTierReached: 0,
       damageDealt: 0,
       enemiesKilled: 0,
+      elitesKilled: 0,
+      bossesKilled: 0,
       critsLanded: 0,
       lootFound: 0,
-      legendariesFound: 0,
+      uniquesFound: 0,
       levelReached: 1,
       timeSurvived: 0,
     };
   }
 
   private handleResize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.canvas.width = Math.floor(w * dpr);
-    this.canvas.height = Math.floor(h * dpr);
-    this.canvas.style.width = `${w}px`;
-    this.canvas.style.height = `${h}px`;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.camera.resize(w, h);
+    this.renderer3d.resize(window.innerWidth, window.innerHeight);
   }
 
-  private resetWorldForBackdrop(): void {
-    this.player.reset(this.arena.width / 2, this.arena.height / 2);
-    this.enemies = [];
-    this.particles.clear();
-    this.lootSystem.clear();
-    this.projectiles.clear();
-    this.waveManager.reset();
-    this.camera.snapTo(this.player.x, this.player.y, this.arena.width, this.arena.height);
+  private pushLog(text: string, tone: CombatLogEntry['tone'] = 'system'): void {
+    this.combatLog.push({ id: seqId++, text, tone });
+    if (this.combatLog.length > 18) this.combatLog.shift();
   }
 
-  private startNewRun(): void {
+  private startCampaign(): void {
     this.audio.unlock();
-    this.resetWorldForBackdrop();
+    this.closeTree();
     this.runStats = this.freshStats();
-    this.pendingWaveDelay = 0;
+    this.combatLog = [];
+    this.currentAct = 1;
+    this.atlasTier = 0;
+    this.player.reset(this.selectedClass, 0, 0);
+    this.loadLevel(1, 0, false);
     this.state = 'playing';
-    this.waveManager.startWave(1);
     this.hud.forceRefreshModal();
   }
 
-  private startEndlessMode(): void {
+  private enterAtlasLevel(tier: number): void {
     this.audio.unlock();
-    this.waveManager.endlessMode = true;
-    this.runStats.endlessMode = true;
-    this.player.heal(Math.round(this.player.maxHp * 0.6));
+    this.closeTree();
+    this.currentAct = 4;
+    this.atlasTier = tier;
+    this.runStats.atlasTierReached = Math.max(this.runStats.atlasTierReached, tier);
+    this.loadLevel(4, tier, false);
     this.state = 'playing';
-    this.waveManager.startWave(6);
-    this.runStats.waveReached = 6;
     this.hud.forceRefreshModal();
   }
 
-  private loop(timestamp: number): void {
-    const dt = Math.min(0.05, Math.max(0.001, (timestamp - this.lastTimestamp) / 1000));
-    this.lastTimestamp = timestamp;
-    this.time += dt;
+  private loadLevel(actNum: number, atlasTier: number, backdropOnly: boolean): void {
+    this.renderer3d.clearVfxAndEntities();
+    this.monsters = [];
+    this.projectiles = [];
+    this.zones = [];
+    this.groundLoot = [];
+    this.lootMeshes.clear();
+    this.floatingDamages = [];
+    this.targetElite = null;
+    this.bossDefeated = false;
+    this.portalOpen = false;
 
-    this.handleGlobalShortcuts();
+    const actInfo = getActInfo(actNum, atlasTier);
+    this.dungeon = generateDungeon(actInfo);
+    this.renderer3d.buildDungeonWorld(this.dungeon);
 
-    if (this.state === 'playing') {
-      this.updatePlaying(dt);
-    } else if (this.state === 'menu') {
-      // Gentle atmospheric idle animation behind menu
-      this.camera.follow(
-        this.player.x + Math.cos(this.time * 0.3) * 60,
-        this.player.y + Math.sin(this.time * 0.25) * 40,
-        dt,
-        this.arena.width,
-        this.arena.height
-      );
-      this.emitAmbientTorchSparks();
-      this.particles.update(dt, this.player.x, this.player.y, 0, () => {});
+    // Place Corgi at Start Room Waypoint
+    this.player.x = this.dungeon.startPos.x;
+    this.player.z = this.dungeon.startPos.z;
+    this.player.rig.root.position.set(this.player.x, 0, this.player.z);
+    this.renderer3d.getEntityGroup().add(this.player.rig.root);
+    this.renderer3d.snapCamera(this.player.x, this.player.z);
+    revealFogOfWar(this.dungeon, this.player.x, this.player.z, 7);
+
+    if (!backdropOnly) {
+      const actScale = actNum <= 3 ? 1 + (actNum - 1) * 0.55 : 2.5 + atlasTier * 0.65;
+      for (const sp of this.dungeon.monsterSpawns) {
+        const m = new Monster(sp.kind, sp.x, sp.z, sp.rarity, sp.mods, actScale);
+        this.monsters.push(m);
+        this.renderer3d.getEntityGroup().add(m.rig.root);
+      }
+
+      this.zoneBannerTimer = 3.2;
+      this.pushLog(`Entrée : ${actInfo.title}`, 'quest');
+      this.runStats.actReached = Math.max(this.runStats.actReached, actNum);
     }
-
-    this.render();
-    this.renderHud();
-    this.input.endFrame();
-
-    requestAnimationFrame((ts) => this.loop(ts));
   }
 
-  private handleGlobalShortcuts(): void {
-    if (this.state === 'levelup') {
-      if (this.input.wasKeyPressed('Digit1') && this.levelUpChoices[0]) {
-        this.applyPassiveChoice(this.levelUpChoices[0].id);
-      } else if (this.input.wasKeyPressed('Digit2') && this.levelUpChoices[1]) {
-        this.applyPassiveChoice(this.levelUpChoices[1].id);
-      } else if (this.input.wasKeyPressed('Digit3') && this.levelUpChoices[2]) {
-        this.applyPassiveChoice(this.levelUpChoices[2].id);
-      }
+  private toggleInventory(): void {
+    if (this.state === 'playing') {
+      this.state = 'inventory';
+      this.hud.forceRefreshModal();
+    } else if (this.state === 'inventory') {
+      this.state = 'playing';
+      this.hud.forceRefreshModal();
+    } else if (this.state === 'tree') {
+      this.closeTree();
+      this.state = 'inventory';
+      this.hud.forceRefreshModal();
+    }
+  }
+
+  private toggleTree(): void {
+    if (this.state === 'tree') {
+      this.closeTree();
       return;
     }
-
-    if (this.input.wasInventoryPressed()) {
-      if (this.state === 'playing') this.state = 'inventory';
-      else if (this.state === 'inventory') this.state = 'playing';
-    }
-
-    if (this.input.wasEscapePressed()) {
-      if (this.state === 'playing') this.state = 'paused';
-      else if (this.state === 'paused' || this.state === 'inventory') this.state = 'playing';
+    if (this.state === 'playing' || this.state === 'inventory') {
+      this.state = 'tree';
+      this.hud.forceRefreshModal();
+      this.passiveTreeUI.mount(this.hud.getTreeContainer(), this.player);
     }
   }
 
-  private emitAmbientTorchSparks(): void {
-    for (const torch of this.arena.torches) {
-      if (Math.random() < 0.06) {
-        this.particles.emitBurst(
-          torch.x,
-          torch.y - 4,
-          1,
-          Math.random() < 0.5 ? '#fb923c' : '#fde047',
-          10,
-          35,
-          1.5,
-          3,
-          0.45
-        );
+  private closeTree(): void {
+    if (this.passiveTreeUI.isOpen()) {
+      this.passiveTreeUI.unmount();
+    }
+    if (this.state === 'tree') {
+      this.state = 'playing';
+      this.hud.forceRefreshModal();
+    }
+  }
+
+  private loop(ts: number): void {
+    // Schedule next frame FIRST so no transient exception can ever stall the game!
+    requestAnimationFrame((next) => this.loop(next));
+
+    try {
+      const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
+      this.lastTs = ts;
+      this.time += dt;
+
+      this.handleShortcuts();
+
+      if (this.state === 'playing') {
+        this.updatePlaying(dt);
+      } else if (this.state === 'menu') {
+        // Live atmospheric camera orbit in menu
+        const ox = this.dungeon.startPos.x + Math.cos(this.time * 0.28) * 3.5;
+        const oz = this.dungeon.startPos.z + Math.sin(this.time * 0.24) * 3.5;
+        this.renderer3d.updateCamera(ox, oz, dt);
+        this.renderer3d.updateVfx(dt, this.time);
+        this.player.rig.tail.rotation.y = Math.sin(this.time * 8) * 0.45;
+      }
+
+      this.renderer3d.render();
+      this.renderHud();
+      this.input.endFrame();
+    } catch (err) {
+      console.error('[Path of Corgi] Safe loop guard caught error:', err);
+      this.input.endFrame();
+    }
+  }
+
+  private handleShortcuts(): void {
+    if (this.state === 'menu' || this.state === 'gameover' || this.state === 'victory') return;
+
+    if (this.input.wasTreePressed()) {
+      this.toggleTree();
+      return;
+    }
+    if (this.input.wasInventoryPressed()) {
+      this.toggleInventory();
+      return;
+    }
+    if (this.input.wasEscapePressed()) {
+      if (this.state === 'tree') this.closeTree();
+      else if (this.state === 'inventory' || this.state === 'paused') {
+        this.state = 'playing';
+        this.hud.forceRefreshModal();
+      } else if (this.state === 'playing') {
+        this.state = 'paused';
+        this.hud.forceRefreshModal();
       }
     }
   }
 
   private updatePlaying(dt: number): void {
     this.runStats.timeSurvived += dt;
-    this.emitAmbientTorchSparks();
+    this.zoneBannerTimer = Math.max(0, this.zoneBannerTimer - dt);
 
-    const moveVec = this.input.getMoveVector();
-    const mouseWorld = this.camera.screenToWorld(this.input.mouseScreen.x, this.input.mouseScreen.y);
+    if (this.input.wheelDelta !== 0) {
+      this.renderer3d.adjustZoom(this.input.wheelDelta * 1.1);
+      this.input.wheelDelta = 0;
+    }
 
-    this.player.update(dt, moveVec, mouseWorld, this.arena, this.particles);
-
-    // Camera smooth follow with slight cursor look-ahead
-    this.camera.follow(
-      this.player.x,
-      this.player.y,
-      dt,
-      this.arena.width,
-      this.arena.height,
-      {
-        x: this.input.mouseScreen.x - this.camera.viewWidth / 2,
-        y: this.input.mouseScreen.y - this.camera.viewHeight / 2,
-      }
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+    const moveVec = this.input.getIsometricMoveVector();
+    const aimPoint = this.renderer3d.screenToGround(
+      this.input.mouseScreen.x,
+      this.input.mouseScreen.y,
+      viewW,
+      viewH
     );
 
-    // Legendary echo bark delayed detonation
-    if (this.player.barkEchoTimer > 0) {
-      this.player.barkEchoTimer -= dt;
-      if (this.player.barkEchoTimer <= 0) {
-        this.executeArcaneBarkPulse(true);
-      }
-    }
+    this.player.update(dt, moveVec, aimPoint, this.dungeon, this.time);
+    revealFogOfWar(this.dungeon, this.player.x, this.player.z, 6);
 
-    // --- Player Skills ---
-    // 1. Left Click — Coup d'Épée (can hold)
-    if (this.input.isMouseDown(0) && this.player.attackCooldown <= 0) {
-      this.performSwordCleave();
-    }
+    // Subtle look-ahead camera toward cursor
+    const camX = this.player.x + Math.max(-2.2, Math.min(2.2, (aimPoint.x - this.player.x) * 0.14));
+    const camZ = this.player.z + Math.max(-2.2, Math.min(2.2, (aimPoint.z - this.player.z) * 0.14));
+    this.renderer3d.updateCamera(camX, camZ, dt);
 
-    // 2. Space — Zoomies (Dash)
+    // Flask hotkeys 1, 2, 3
+    if (this.input.wasKeyPressed('Digit1')) this.triggerFlask(0);
+    if (this.input.wasKeyPressed('Digit2')) this.triggerFlask(1);
+    if (this.input.wasKeyPressed('Digit3')) this.triggerFlask(2);
+
+    // Skills
+    if (this.input.isMouseDown(0) && this.player.cdLmb <= 0) {
+      this.castSkillLmb(aimPoint);
+    }
+    if (this.input.wasMousePressed(2) && this.player.cdRmb <= 0) {
+      this.castSkillRmb(aimPoint);
+    }
+    if (this.input.wasSkillEPressed() && this.player.cdE <= 0) {
+      this.castSkillE(aimPoint);
+    }
+    if (this.input.wasSkillRPressed() && this.player.cdR <= 0) {
+      this.castSkillR(aimPoint);
+    }
     if (this.input.wasDashPressed()) {
       if (this.player.startZoomies(moveVec)) {
         this.audio.playZoomies();
-        this.particles.addRing(this.player.x, this.player.y, 44, '#fde047', 4, 0.25);
-
-        // Legendary collar effect: Aegis Zoomies
-        if (this.player.equippedCollar.legendaryId === 'aegis_zoomies') {
-          const healed = this.player.heal(10);
-          if (healed > 0) {
-            this.particles.addFloatingText(this.player.x, this.player.y - 24, `+${healed}`, '#4ade80', 15);
-          }
-          for (const e of this.enemies) {
-            const dx = e.x - this.player.x;
-            const dy = e.y - this.player.y;
-            const d = Math.hypot(dx, dy);
-            if (d < 120 && d > 0.1) {
-              e.vx += (dx / d) * 320;
-              e.vy += (dy / d) * 320;
+        this.renderer3d.spawnRingVfx(this.player.x, this.player.z, 1.8, 0xfde047, 0.25);
+        this.renderer3d.spawnVoxelBurst(this.player.x, 0.4, this.player.z, 0xfacc15, 8, 4.5, 0.14);
+        if (this.player.hasUnique('aegis_collar')) {
+          const healed = this.player.heal(14);
+          if (healed > 0) this.addFloatText(this.player.x, 1.5, this.player.z, `+${healed}`, '#4ade80', 15);
+          for (const m of this.monsters) {
+            if (m.dead) continue;
+            const d = Math.hypot(m.x - this.player.x, m.z - this.player.z);
+            if (d < 4.0 && d > 0.1) {
+              m.vx += ((m.x - this.player.x) / d) * 10;
+              m.vz += ((m.z - this.player.z) / d) * 10;
             }
           }
         }
       }
     }
 
-    // 3. Right Click — Aboiement Arcanique
-    if (this.input.wasMousePressed(2) && this.player.barkCooldown <= 0) {
-      this.performArcaneBark();
+    // Loot Pickup via F key
+    if (this.input.wasPickupPressed()) {
+      const nearest = this.getNearestGroundLoot(4.2);
+      if (nearest) this.pickupLootById(nearest.id);
     }
 
-    // 4. E or A (AZERTY KeyQ) — Os Spectral
-    if (this.input.wasSpectralBonePressed() && this.player.boneCooldown <= 0) {
-      this.performSpectralBone();
-    }
-
-    // 5. Loot pickup (F key or optional auto-loot into bag)
-    this.lootSystem.update(dt);
-    const nearestLoot = this.lootSystem.getNearestLoot(this.player.x, this.player.y, 118);
-    if (nearestLoot && this.input.wasPickupPressed()) {
-      this.equipGroundLoot(nearestLoot.id);
-    } else if (this.autoLoot && nearestLoot) {
-      const dist = Math.hypot(nearestLoot.x - this.player.x, nearestLoot.y - this.player.y);
-      if (dist < 36) {
-        const picked = this.lootSystem.removeLoot(nearestLoot.id);
-        if (picked) {
-          this.player.inventory.push(picked.item);
-          this.audio.playEquip();
-          this.particles.addFloatingText(
-            this.player.x,
-            this.player.y - 30,
-            `+${picked.item.name}`,
-            RARITY_META[picked.item.rarity].color,
-            13
-          );
-        }
+    // Check Shrines interaction (walk close to activate!)
+    for (const sh of this.renderer3d.shrines) {
+      if (sh.used) continue;
+      if (Math.hypot(sh.x - this.player.x, sh.z - this.player.z) < 1.8) {
+        sh.used = true;
+        this.player.heal(this.player.maxHp);
+        this.player.mana = this.player.maxMana;
+        this.player.warcryBuffTimer = Math.max(this.player.warcryBuffTimer, 8);
+        this.audio.playLevelUp();
+        this.renderer3d.spawnRingVfx(sh.x, sh.z, 4.5, 0xfacc15, 0.5);
+        this.addFloatText(sh.x, 2.2, sh.z, 'AUTEL DE FRÉNÉSIE !', '#fde047', 19);
+        this.pushLog('Autel activé : Vie/Mana restaurés + Frénésie 8s !', 'quest');
       }
     }
 
-    // --- Update Waves ---
-    if (this.pendingWaveDelay > 0) {
-      this.pendingWaveDelay -= dt;
-      if (this.pendingWaveDelay <= 0) {
-        const nextWave = this.waveManager.wave + 1;
-        this.runStats.waveReached = Math.max(this.runStats.waveReached, nextWave);
-        this.waveManager.startWave(nextWave);
-      }
-    } else {
-      const { waveCleared } = this.waveManager.update(
-        dt,
-        this.player.x,
-        this.player.y,
-        this.arena,
-        this.enemies,
-        (spawned) => {
-          this.particles.emitBurst(spawned.x, spawned.y, 14, '#c084fc', 40, 150, 2.5, 5.5, 0.4);
-          if (spawned.kind === 'boss') {
-            this.camera.shake(10, 0.35);
-            this.audio.playSlam();
-          }
-        }
+    // Check End-of-Level Portal entry!
+    if (this.portalOpen) {
+      const distPortal = Math.hypot(
+        this.player.x - this.dungeon.portalPos.x,
+        this.player.z - this.dungeon.portalPos.z
       );
-
-      if (waveCleared) {
-        if (this.waveManager.wave === 5 && !this.waveManager.endlessMode) {
+      if (distPortal < 1.85) {
+        this.audio.playPortal();
+        if (this.currentAct < 3) {
+          this.currentAct += 1;
+          this.loadLevel(this.currentAct, 0, false);
+          return;
+        } else if (this.currentAct === 3) {
           this.state = 'victory';
-          this.audio.playEnemyDeath(true);
           this.hud.forceRefreshModal();
           return;
+        } else {
+          // Endless Atlas Tier++
+          this.enterAtlasLevel(this.atlasTier + 1);
+          return;
         }
-        // Brief breather between waves + small heal
-        this.pendingWaveDelay = 2.0;
-        const healAmt = this.player.heal(Math.round(this.player.maxHp * 0.2));
-        if (healAmt > 0) {
-          this.particles.addFloatingText(this.player.x, this.player.y - 26, `+${healAmt} PV`, '#4ade80', 16);
-        }
-        this.waveManager.waveBannerText = `Vague ${this.waveManager.wave} nettoyée !`;
-        this.waveManager.waveBannerTimer = 1.9;
       }
     }
 
-    // --- Update Enemies & Separation ---
-    const callbacks = {
-      onMeleeHitPlayer: (dmg: number, sx: number, sy: number) => {
-        this.damagePlayer(dmg, sx, sy);
+    // Update Monsters safely
+    const monsterCb = {
+      onMeleeHitPlayer: (dmg: number, sx: number, sz: number) => this.damagePlayer(dmg, sx, sz),
+      onSpawnEnemyProjectile: (
+        x: number,
+        z: number,
+        angle: number,
+        speed: number,
+        damage: number,
+        colorHex: number
+      ) => {
+        this.spawnProjectile('enemy', 'enemy_orb', x, z, angle, speed, damage, false, false, colorHex);
       },
-      onBossSummonSkeletons: (bx: number, by: number) => {
-        for (let i = 0; i < 3; i++) {
-          const a = (i * Math.PI * 2) / 3 + Math.random() * 0.6;
-          const dist = 95 + Math.random() * 45;
-          const pos = this.arena.resolveCircleCollision(
-            bx + Math.cos(a) * dist,
-            by + Math.sin(a) * dist,
-            24
-          );
-          this.waveManager.spawnPortalAt(pos.x, pos.y, 'skeleton', 1.15);
+      onSpawnTelegraphZone: (
+        x: number,
+        z: number,
+        radius: number,
+        duration: number,
+        damage: number,
+        colorHex: number
+      ) => {
+        this.zones.push({
+          id: seqId++,
+          x,
+          z,
+          radius,
+          elapsed: 0,
+          duration,
+          damage,
+          colorHex,
+          owner: 'enemy',
+          tickTimer: 0,
+        });
+      },
+      onBossSummonMinions: (bx: number, bz: number, kind: MonsterKind, count: number) => {
+        const actScale = this.currentAct <= 3 ? 1 + (this.currentAct - 1) * 0.5 : 2.4 + this.atlasTier * 0.6;
+        for (let i = 0; i < count; i++) {
+          const a = (i / count) * Math.PI * 2 + Math.random();
+          const sx = bx + Math.cos(a) * 2.8;
+          const sz = bz + Math.sin(a) * 2.8;
+          if (!isWalkable(this.dungeon, sx, sz, 0.5)) continue;
+          const m = new Monster(kind, sx, sz, 'normal', [], actScale);
+          m.aggroed = true;
+          this.monsters.push(m);
+          this.renderer3d.getEntityGroup().add(m.rig.root);
+          this.renderer3d.spawnRingVfx(sx, sz, 1.5, 0xc026d3, 0.4);
         }
-        this.particles.addFloatingText(bx, by - 48, 'INVOCATION !', '#e879f9', 18, true);
+        this.addFloatText(bx, 2.8, bz, 'INVOCATION !', '#e879f9', 18);
       },
     };
 
-    for (const enemy of this.enemies) {
-      enemy.update(dt, this.player.x, this.player.y, this.arena, this.projectiles, callbacks);
+    for (const m of this.monsters) {
+      if (!m.dead) {
+        m.update(dt, this.player.x, this.player.z, this.dungeon, monsterCb);
+      }
     }
 
-    // Soft enemy-enemy separation so swarms feel chunky instead of stacking on 1 pixel
-    for (let i = 0; i < this.enemies.length; i++) {
-      for (let j = i + 1; j < this.enemies.length; j++) {
-        const a = this.enemies[i];
-        const b = this.enemies[j];
+    // Soft separation among alive monsters
+    for (let i = 0; i < this.monsters.length; i++) {
+      const a = this.monsters[i];
+      if (a.dead) continue;
+      for (let j = i + 1; j < this.monsters.length; j++) {
+        const b = this.monsters[j];
+        if (b.dead) continue;
         const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const minDist = a.radius + b.radius;
-        const distSq = dx * dx + dy * dy;
-        if (distSq > 0.001 && distSq < minDist * minDist) {
-          const dist = Math.sqrt(distSq);
-          const push = (minDist - dist) * 0.5;
-          const nx = dx / dist;
-          const ny = dy / dist;
+        const dz = b.z - a.z;
+        const minD = a.radius + b.radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 0.0005 && dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          const push = (minD - d) * 0.45;
+          const nx = dx / d;
+          const nz = dz / d;
           a.x -= nx * push;
-          a.y -= ny * push;
+          a.z -= nz * push;
           b.x += nx * push;
-          b.y += ny * push;
+          b.z += nz * push;
         }
       }
     }
 
-    // --- Update Projectiles & Telegraphed Zones ---
-    this.projectiles.update(dt, this.arena, this.particles, (zone) => this.detonateZone(zone));
-    this.resolveProjectileHits();
+    this.updateProjectiles(dt);
+    this.updateZones(dt);
 
-    // --- Update Particles & XP Gems ---
-    const stats = this.player.getStats();
-    this.particles.update(dt, this.player.x, this.player.y, stats.pickupRadius, (xpAmt) => {
-      this.audio.playXpPickup();
-      const leveledUp = this.player.gainXp(xpAmt);
-      if (leveledUp) {
-        this.triggerLevelUp();
+    // SAFE DEDICATED DEATH SWEEP (zero mid-loop array splicing bugs!)
+    this.sweepDeadMonsters();
+
+    // Animate 3D ground loot
+    for (const loot of this.groundLoot) {
+      loot.bobPhase += dt * 3;
+      const mesh = this.lootMeshes.get(loot.id);
+      if (mesh) {
+        const spin = mesh.getObjectByName('loot_spin');
+        if (spin) {
+          spin.rotation.y += dt * 2.2;
+          spin.position.y = Math.sin(loot.bobPhase) * 0.14;
+        }
       }
-    });
+    }
+
+    // Floating damage numbers update
+    for (let i = this.floatingDamages.length - 1; i >= 0; i--) {
+      const f = this.floatingDamages[i];
+      f.life -= dt;
+      f.y += dt * 1.45;
+      if (f.life <= 0) this.floatingDamages.splice(i, 1);
+    }
+
+    this.renderer3d.updateVfx(dt, this.time);
   }
 
-  private performSwordCleave(): void {
+  private triggerFlask(idx: 0 | 1 | 2): void {
+    if (this.player.useFlask(idx)) {
+      this.audio.playFlask();
+      const colors = [0xef4444, 0x3b82f6, 0x10b981];
+      this.renderer3d.spawnRingVfx(this.player.x, this.player.z, 1.6, colors[idx], 0.35);
+      const labels = ['+VIE', '+MANA', 'VIF-ARGENT !'];
+      const hexTxt = ['#4ade80', '#60a5fa', '#34d399'];
+      this.addFloatText(this.player.x, 1.8, this.player.z, labels[idx], hexTxt[idx], 15);
+    }
+  }
+
+  // ============== PLAYER SKILLS ==============
+  private rollCrit(baseDamage: number): { dmg: number; isCrit: boolean } {
     const stats = this.player.getStats();
-    this.player.attackCooldown = this.player.getAttackInterval();
+    const isCrit = Math.random() < stats.critChance;
+    const raw = baseDamage * (0.92 + Math.random() * 0.16) * (isCrit ? stats.critMulti : 1);
+    return { dmg: Math.max(1, Math.round(raw)), isCrit };
+  }
+
+  private castSkillLmb(aim: { x: number; z: number }): void {
+    const stats = this.player.getStats();
+    const sk = this.player.classDef.skills.lmb;
+    this.player.cdLmb = sk.cooldown / Math.max(0.4, stats.attackSpeed);
     this.player.swingAnimTimer = 0.18;
     this.player.swingDir *= -1;
 
-    this.audio.playSwordSwing(0.95 + Math.random() * 0.15);
+    const weaponKind = this.player.getWeaponKind();
+    const angle = Math.atan2(aim.x - this.player.x, aim.z - this.player.z);
 
-    const swordColor = RARITY_META[this.player.equippedSword.rarity].color;
-    this.particles.addSlash(
-      this.player.x,
-      this.player.y,
-      this.player.aimAngle,
-      stats.cleaveArc,
-      stats.range,
-      this.player.swingDir,
-      swordColor
+    if (weaponKind === 'bow') {
+      // Piercing Runic Arrow(s)
+      this.audio.playBowShot();
+      const count = 1 + stats.extraProjectiles;
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count - 1) / 2) * 0.12;
+        const { dmg, isCrit } = this.rollCrit(stats.projectileDamage);
+        this.spawnProjectile(
+          'player',
+          'arrow',
+          this.player.x,
+          this.player.z,
+          angle + off,
+          19,
+          dmg,
+          isCrit,
+          false,
+          0xfb923c
+        );
+      }
+      return;
+    }
+
+    if (weaponKind === 'staff') {
+      // Chain Lightning Arc (inspired by image_3!)
+      this.audio.playLightning();
+      const range = 10.5 * stats.aoeScale;
+      const first = this.findNearestEnemyToPoint(aim.x, aim.z, 5.5, range);
+      if (!first) {
+        // Zap visually toward cursor anyway
+        this.renderer3d.spawnLightningBolt(
+          this.player.x,
+          this.player.z,
+          this.player.x + Math.sin(angle) * 6.5,
+          this.player.z + Math.cos(angle) * 6.5,
+          0x93c5fd
+        );
+        return;
+      }
+      const chains = 3 + (this.player.hasUnique('stormcaller_staff') ? 2 : 0);
+      const hitSet = new Set<number>();
+      let curr: Monster | null = first;
+      let prevX = this.player.x;
+      let prevZ = this.player.z;
+
+      for (let c = 0; c < chains && curr; c++) {
+        hitSet.add(curr.id);
+        this.renderer3d.spawnLightningBolt(prevX, prevZ, curr.x, curr.z, 0xa5b4fc);
+        const { dmg, isCrit } = this.rollCrit(stats.spellDamage * (1 - c * 0.12));
+        this.damageMonster(curr, dmg, isCrit, 0, 0, 'lightning');
+        prevX = curr.x;
+        prevZ = curr.z;
+        curr = this.findNextChainTarget(prevX, prevZ, hitSet, 5.5);
+      }
+      return;
+    }
+
+    // Greatsword or Warhammer Cleave!
+    this.audio.playSwordSwing(weaponKind === 'warhammer' ? 0.8 : 1.02);
+    const cleaveRange = (weaponKind === 'warhammer' ? 3.2 : 3.55) * stats.aoeScale;
+    const rarityHex = RARITY_META[this.player.equipment.weapon?.rarity ?? 'common'].beamHex;
+    this.renderer3d.spawnSlashVfx(this.player.x, this.player.z, angle, cleaveRange, rarityHex);
+
+    // Check breakable crates too!
+    this.damageCratesNear(
+      this.player.x + Math.sin(angle) * 1.6,
+      this.player.z + Math.cos(angle) * 1.6,
+      cleaveRange * 0.8
     );
 
-    const halfArc = stats.cleaveArc / 2 + 0.16;
+    let hitAny = false;
+    for (const m of this.monsters) {
+      if (m.dead) continue;
+      const dx = m.x - this.player.x;
+      const dz = m.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > cleaveRange + m.radius) continue;
 
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      const enemy = this.enemies[i];
-      const dx = enemy.x - this.player.x;
-      const dy = enemy.y - this.player.y;
-      const dist = Math.hypot(dx, dy);
+      const angToM = Math.atan2(dx, dz);
+      let diff = angToM - angle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
 
-      if (dist > stats.range + enemy.radius) continue;
-
-      const angleToEnemy = Math.atan2(dy, dx);
-      let angleDiff = angleToEnemy - this.player.aimAngle;
-      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
-      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
-
-      if (Math.abs(angleDiff) <= halfArc || dist < enemy.radius + 26) {
-        const isCrit = Math.random() < stats.critChance;
-        let dmg = stats.damage * (0.92 + Math.random() * 0.16);
-        if (this.player.equippedSword.legendaryId === 'bleed' && enemy.hp < enemy.maxHp) {
-          dmg *= 1.3;
-        }
-        if (isCrit) dmg *= stats.critMultiplier;
-        dmg = Math.round(dmg);
-
-        const nx = dist > 0.1 ? dx / dist : Math.cos(this.player.aimAngle);
-        const ny = dist > 0.1 ? dy / dist : Math.sin(this.player.aimAngle);
-        this.hitEnemy(enemy, i, dmg, isCrit, nx * 210, ny * 210, 'physical');
+      if (Math.abs(diff) <= 1.15 || dist < m.radius + 1.2) {
+        hitAny = true;
+        let mult = weaponKind === 'warhammer' ? 1.12 : 1.0;
+        if (this.player.hasUnique('excalicorgi') && m.hp < m.maxHp) mult *= 1.35;
+        const { dmg, isCrit } = this.rollCrit(stats.meleeDamage * mult);
+        const nx = dist > 0.05 ? dx / dist : Math.sin(angle);
+        const nz = dist > 0.05 ? dz / dist : Math.cos(angle);
+        this.damageMonster(m, dmg, isCrit, nx * 6.5, nz * 6.5, 'physical');
       }
     }
-  }
 
-  private performArcaneBark(): void {
-    this.player.barkCooldown = this.player.getEffectiveBarkCd();
-    this.executeArcaneBarkPulse(false);
-
-    if (this.player.equippedCollar.legendaryId === 'echo_bark') {
-      this.player.barkEchoTimer = 0.42;
+    // Melee hit restores slight Mana like PoE!
+    if (hitAny && !stats.bloodMagic) {
+      this.player.mana = Math.min(this.player.maxMana, this.player.mana + 5);
     }
   }
 
-  private executeArcaneBarkPulse(isEcho: boolean): void {
+  private castSkillRmb(aim: { x: number; z: number }): void {
+    const sk = this.player.classDef.skills.rmb;
+    if (!this.player.canPaySkillCost(sk.manaCost)) {
+      this.addFloatText(this.player.x, 1.9, this.player.z, 'MANA INSUFFISANT', '#60a5fa', 13);
+      return;
+    }
     const stats = this.player.getStats();
-    const radius = Math.round(168 * stats.barkMultiplier);
+    this.player.paySkillCost(sk.manaCost);
+    this.player.cdRmb = sk.cooldown * (1 - stats.cooldownReduction);
 
+    const angle = Math.atan2(aim.x - this.player.x, aim.z - this.player.z);
+
+    if (this.player.classId === 'ranger') {
+      // 5+ Arrow Fan Volley (image_4!)
+      this.audio.playBowShot();
+      const count = 5 + stats.extraProjectiles;
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count - 1) / 2) * 0.14;
+        const { dmg, isCrit } = this.rollCrit(stats.projectileDamage * 1.18);
+        this.spawnProjectile(
+          'player',
+          'arrow',
+          this.player.x,
+          this.player.z,
+          angle + off,
+          20,
+          dmg,
+          isCrit,
+          true,
+          0xfacc15
+        );
+      }
+      return;
+    }
+
+    // Arcane Bark / Seismic Quake / Holy Bark Circular AoE!
     this.audio.playArcaneBark();
-    this.camera.shake(isEcho ? 6 : 9, 0.24);
-    this.particles.addRing(this.player.x, this.player.y, radius, '#60a5fa', 9, 0.38);
-    this.particles.addRing(this.player.x, this.player.y, radius * 0.72, '#bfdbfe', 4, 0.3);
-    this.particles.emitBurst(this.player.x, this.player.y, 18, '#93c5fd', 90, 260, 2.5, 5.5, 0.4);
-    this.particles.addFloatingText(
+    this.renderer3d.shake(0.45, 0.22);
+    const radius = 5.4 * stats.aoeScale;
+    const color =
+      this.player.classId === 'marauder'
+        ? 0xf97316
+        : this.player.classId === 'templar'
+          ? 0xfacc15
+          : 0x60a5fa;
+    this.renderer3d.spawnRingVfx(this.player.x, this.player.z, radius, color, 0.42);
+    this.renderer3d.spawnVoxelBurst(this.player.x, 0.5, this.player.z, color, 16, 7.5, 0.2);
+    this.addFloatText(
       this.player.x,
-      this.player.y - 34,
-      isEcho ? 'ÉCHO WOUF !' : 'WOUF !',
-      '#93c5fd',
-      22,
-      true
+      2.1,
+      this.player.z,
+      this.player.classId === 'marauder' ? 'SECOUSSE !' : 'WOUF !',
+      '#fde68a',
+      20
     );
 
-    const baseDmg = stats.damage * 1.45 * stats.barkMultiplier * (isEcho ? 0.7 : 1);
+    if (this.player.classId === 'templar') {
+      const healed = this.player.heal(Math.round(this.player.maxHp * 0.12));
+      if (healed > 0) this.addFloatText(this.player.x, 1.5, this.player.z, `+${healed}`, '#4ade80', 15);
+    }
 
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      const e = this.enemies[i];
-      const dx = e.x - this.player.x;
-      const dy = e.y - this.player.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist <= radius + e.radius) {
-        const isCrit = Math.random() < stats.critChance;
-        const dmg = Math.round(baseDmg * (isCrit ? stats.critMultiplier : 1));
-        const nx = dist > 0.1 ? dx / dist : 1;
-        const ny = dist > 0.1 ? dy / dist : 0;
-        e.stunTimer = Math.max(e.stunTimer, e.kind === 'boss' ? 0.15 : 0.45);
-        this.hitEnemy(e, i, dmg, isCrit, nx * 420, ny * 420, 'arcane');
+    this.damageCratesNear(this.player.x, this.player.z, radius);
+
+    const base =
+      this.player.classId === 'marauder' ? stats.meleeDamage * 1.6 : stats.spellDamage * 1.65;
+    for (const m of this.monsters) {
+      if (m.dead) continue;
+      const dx = m.x - this.player.x;
+      const dz = m.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= radius + m.radius) {
+        const { dmg, isCrit } = this.rollCrit(base);
+        const nx = dist > 0.05 ? dx / dist : 1;
+        const nz = dist > 0.05 ? dz / dist : 0;
+        m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 0.2 : 0.65);
+        this.damageMonster(m, dmg, isCrit, nx * 13, nz * 13, 'arcane');
       }
     }
   }
 
-  private performSpectralBone(): void {
+  private castSkillE(aim: { x: number; z: number }): void {
+    const sk = this.player.classDef.skills.e;
+    if (!this.player.canPaySkillCost(sk.manaCost)) {
+      this.addFloatText(this.player.x, 1.9, this.player.z, 'MANA INSUFFISANT', '#60a5fa', 13);
+      return;
+    }
     const stats = this.player.getStats();
-    this.player.boneCooldown = this.player.getEffectiveBoneCd();
+    this.player.paySkillCost(sk.manaCost);
+    this.player.cdE = sk.cooldown * (1 - stats.cooldownReduction);
     this.audio.playSpectralBone();
 
-    const totalBones = 1 + stats.extraBones;
-    const spreadStep = 0.14;
-    const isCrit = Math.random() < stats.critChance;
-    const dmg = Math.round(
-      stats.damage * 1.65 * stats.boneMultiplier * (isCrit ? stats.critMultiplier : 1)
-    );
+    const angle = Math.atan2(aim.x - this.player.x, aim.z - this.player.z);
+    const count = 1 + stats.extraProjectiles;
 
-    for (let i = 0; i < totalBones; i++) {
-      const offset = (i - (totalBones - 1) / 2) * spreadStep;
-      const angle = this.player.aimAngle + offset;
-      this.projectiles.spawnSpectralBone(
-        this.player.x + Math.cos(angle) * 24,
-        this.player.y + Math.sin(angle) * 24,
-        angle,
-        dmg,
-        isCrit
-      );
+    if (this.player.classId === 'sorcerer') {
+      // Slow piercing Void/Storm Orb
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count - 1) / 2) * 0.18;
+        const { dmg, isCrit } = this.rollCrit(stats.spellDamage * 1.85);
+        this.spawnProjectile(
+          'player',
+          'void_orb',
+          this.player.x,
+          this.player.z,
+          angle + off,
+          9.5,
+          dmg,
+          isCrit,
+          true,
+          0xa855f7
+        );
+      }
+    } else if (this.player.classId === 'ranger') {
+      // Exploding Lightning Arrow
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count - 1) / 2) * 0.14;
+        const { dmg, isCrit } = this.rollCrit(stats.projectileDamage * 1.75);
+        this.spawnProjectile(
+          'player',
+          'lightning_arrow',
+          this.player.x,
+          this.player.z,
+          angle + off,
+          21,
+          dmg,
+          isCrit,
+          false,
+          0x38bdf8
+        );
+      }
+    } else {
+      // Classic Flaming Piercing Spectral Bone!
+      for (let i = 0; i < count; i++) {
+        const off = (i - (count - 1) / 2) * 0.14;
+        const { dmg, isCrit } = this.rollCrit(stats.baseDamage * 1.8);
+        this.spawnProjectile(
+          'player',
+          'bone',
+          this.player.x,
+          this.player.z,
+          angle + off,
+          17.5,
+          dmg,
+          isCrit,
+          true,
+          0xfb923c
+        );
+      }
     }
   }
 
-  private resolveProjectileHits(): void {
-    for (let pi = this.projectiles.projectiles.length - 1; pi >= 0; pi--) {
-      const proj = this.projectiles.projectiles[pi];
+  private castSkillR(aim: { x: number; z: number }): void {
+    const sk = this.player.classDef.skills.r;
+    if (!this.player.canPaySkillCost(sk.manaCost)) {
+      this.addFloatText(this.player.x, 1.9, this.player.z, 'MANA INSUFFISANT', '#60a5fa', 13);
+      return;
+    }
+    const stats = this.player.getStats();
+    this.player.paySkillCost(sk.manaCost);
+    this.player.cdR = sk.cooldown * (1 - stats.cooldownReduction);
 
-      if (proj.owner === 'player') {
-        for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
-          const e = this.enemies[ei];
-          if (proj.hitIds.has(e.id)) continue;
-          const dist = Math.hypot(e.x - proj.x, e.y - proj.y);
-          if (dist <= proj.radius + e.radius) {
-            proj.hitIds.add(e.id);
-            const speed = Math.max(1, Math.hypot(proj.vx, proj.vy));
-            this.hitEnemy(
-              e,
-              ei,
-              proj.damage,
-              proj.isCrit,
-              (proj.vx / speed) * 140,
-              (proj.vy / speed) * 140,
-              'fire'
+    if (this.player.classId === 'marauder') {
+      // Warcry buff + instant heal
+      this.audio.playArcaneBark();
+      this.player.warcryBuffTimer = 6.0;
+      const healed = this.player.heal(Math.round(this.player.maxHp * 0.22));
+      this.renderer3d.spawnRingVfx(this.player.x, this.player.z, 4.2, 0xef4444, 0.45);
+      this.addFloatText(this.player.x, 2.2, this.player.z, `CRI DE GUERRE ! +${healed}`, '#fca5a5', 18);
+    } else if (this.player.classId === 'templar') {
+      // Consecrated Ground zone under feet
+      this.audio.playLevelUp();
+      this.zones.push({
+        id: seqId++,
+        x: this.player.x,
+        z: this.player.z,
+        radius: 4.5 * stats.aoeScale,
+        elapsed: 0,
+        duration: 5.5,
+        damage: Math.round(stats.spellDamage * 0.8),
+        colorHex: 0xfacc15,
+        owner: 'player_holy',
+        tickTimer: 0,
+      });
+      this.addFloatText(this.player.x, 2.0, this.player.z, 'SOL CONSACRÉ !', '#fde047', 17);
+    } else {
+      // Ranger Rain of Fangs OR Sorcerer Lightning Storm at cursor!
+      this.audio.playLightning();
+      this.zones.push({
+        id: seqId++,
+        x: aim.x,
+        z: aim.z,
+        radius: 4.4 * stats.aoeScale,
+        elapsed: 0,
+        duration: 3.4,
+        damage: Math.round(
+          (this.player.classId === 'ranger' ? stats.projectileDamage : stats.spellDamage) * 0.95
+        ),
+        colorHex: this.player.classId === 'ranger' ? 0xfb923c : 0x60a5fa,
+        owner: 'player_rain',
+        tickTimer: 0,
+      });
+    }
+  }
+
+  private spawnProjectile(
+    owner: 'player' | 'enemy',
+    kind: Projectile3D['kind'],
+    x: number,
+    z: number,
+    angle: number,
+    speed: number,
+    damage: number,
+    isCrit: boolean,
+    pierce: boolean,
+    colorHex: number
+  ): void {
+    const mesh = new THREE.Group();
+    if (kind === 'bone') {
+      addVoxelBox(mesh, 0.16, 0.14, 0.72, 0, 0.65, 0, 0xfffbeb, colorHex, 1.1);
+      addVoxelBox(mesh, 0.34, 0.16, 0.16, 0, 0.65, 0.32, 0xfffbeb, colorHex, 1.1);
+      addVoxelBox(mesh, 0.34, 0.16, 0.16, 0, 0.65, -0.32, 0xfffbeb, colorHex, 1.1);
+    } else if (kind === 'arrow' || kind === 'lightning_arrow') {
+      addVoxelBox(mesh, 0.1, 0.1, 0.9, 0, 0.7, 0, colorHex, colorHex, 1.6);
+      addVoxelBox(mesh, 0.2, 0.1, 0.2, 0, 0.7, 0.42, 0xffffff, colorHex, 2.0);
+    } else if (kind === 'void_orb') {
+      addVoxelBox(mesh, 0.55, 0.55, 0.55, 0, 0.75, 0, colorHex, colorHex, 1.8);
+    } else {
+      // Enemy orb
+      addVoxelBox(mesh, 0.34, 0.34, 0.34, 0, 0.7, 0, colorHex, colorHex, 1.7);
+    }
+    mesh.position.set(x, 0, z);
+    mesh.rotation.y = angle;
+    this.renderer3d.getEntityGroup().add(mesh);
+
+    this.projectiles.push({
+      id: seqId++,
+      owner,
+      kind,
+      x,
+      z,
+      vx: Math.sin(angle) * speed,
+      vz: Math.cos(angle) * speed,
+      radius: kind === 'void_orb' ? 0.75 : kind === 'bone' ? 0.52 : 0.4,
+      damage,
+      isCrit,
+      pierce,
+      life: owner === 'enemy' ? 2.8 : 1.6,
+      hitIds: new Set<number>(),
+      mesh,
+    });
+  }
+
+  private updateProjectiles(dt: number): void {
+    const stats = this.player.getStats();
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.mesh.position.set(p.x, 0, p.z);
+      if (p.kind === 'bone' || p.kind === 'void_orb') {
+        p.mesh.rotation.y += dt * 12;
+      }
+
+      let destroy = p.life <= 0 || !isWalkable(this.dungeon, p.x, p.z, 0.22);
+
+      if (!destroy && p.owner === 'player') {
+        this.damageCratesNear(p.x, p.z, 0.9);
+        for (const m of this.monsters) {
+          if (m.dead || p.hitIds.has(m.id)) continue;
+          const dist = Math.hypot(m.x - p.x, m.z - p.z);
+          if (dist <= p.radius + m.radius) {
+            p.hitIds.add(m.id);
+            let dmg = p.damage;
+            if (stats.pointBlank) {
+              const dPlayer = Math.hypot(m.x - this.player.x, m.z - this.player.z);
+              if (dPlayer < 7.5) dmg = Math.round(dmg * 1.25);
+            }
+            const spd = Math.max(1, Math.hypot(p.vx, p.vz));
+            this.damageMonster(
+              m,
+              dmg,
+              p.isCrit,
+              (p.vx / spd) * 4.5,
+              (p.vz / spd) * 4.5,
+              p.kind === 'lightning_arrow' ? 'lightning' : 'fire'
             );
-            if (!proj.pierce) {
-              this.projectiles.projectiles.splice(pi, 1);
+
+            if (p.kind === 'lightning_arrow') {
+              this.renderer3d.spawnRingVfx(p.x, p.z, 3.2, 0x38bdf8, 0.3);
+              this.triggerChainLightningFrom(m, 3);
+            }
+
+            if (!p.pierce) {
+              destroy = true;
               break;
             }
           }
         }
-      } else {
-        // Enemy shadow orb vs Corgi
-        const dist = Math.hypot(this.player.x - proj.x, this.player.y - proj.y);
-        if (dist <= proj.radius + this.player.radius - 3) {
-          this.damagePlayer(proj.damage, proj.x, proj.y);
-          this.particles.emitBurst(proj.x, proj.y, 8, '#e879f9', 40, 140, 2, 4.5, 0.3);
-          this.projectiles.projectiles.splice(pi, 1);
+      } else if (!destroy && p.owner === 'enemy') {
+        const dist = Math.hypot(this.player.x - p.x, this.player.z - p.z);
+        if (dist <= p.radius + this.player.radius * 0.85) {
+          this.damagePlayer(p.damage, p.x, p.z);
+          destroy = true;
         }
+      }
+
+      if (destroy) {
+        this.renderer3d.spawnVoxelBurst(p.x, 0.7, p.z, p.owner === 'enemy' ? 0xd946ef : 0xfb923c, 5, 4, 0.12);
+        this.renderer3d.getEntityGroup().remove(p.mesh);
+        this.projectiles.splice(i, 1);
       }
     }
   }
 
-  private detonateZone(zone: TelegraphedZone): void {
-    this.audio.playSlam();
-    this.camera.shake(zone.source === 'boss' ? 8 : 6, 0.22);
-    this.particles.addRing(zone.x, zone.y, zone.radius, zone.color, 7, 0.34);
-    this.particles.emitBurst(
-      zone.x,
-      zone.y,
-      18,
-      zone.source === 'boss' ? '#e879f9' : '#f87171',
-      60,
-      210,
-      3,
-      6.5,
-      0.42
-    );
+  private updateZones(dt: number): void {
+    for (let i = this.zones.length - 1; i >= 0; i--) {
+      const z = this.zones[i];
+      z.elapsed += dt;
+      const prog = Math.min(1, z.elapsed / z.duration);
+      this.renderer3d.syncTelegraphZone(z.id, z.x, z.z, z.radius, prog, z.colorHex);
 
-    const dist = Math.hypot(this.player.x - zone.x, this.player.y - zone.y);
-    if (dist <= zone.radius + this.player.radius * 0.65) {
-      this.damagePlayer(zone.damage, zone.x, zone.y);
+      if (z.owner === 'player_holy' || z.owner === 'player_rain') {
+        z.tickTimer -= dt;
+        if (z.tickTimer <= 0) {
+          z.tickTimer = 0.55;
+          if (z.owner === 'player_holy') {
+            if (Math.hypot(this.player.x - z.x, this.player.z - z.z) <= z.radius) {
+              this.player.heal(10);
+              this.player.mana = Math.min(this.player.maxMana, this.player.mana + 6);
+            }
+          } else {
+            this.renderer3d.spawnLightningBolt(
+              z.x + (Math.random() - 0.5) * z.radius,
+              z.z + (Math.random() - 0.5) * z.radius,
+              z.x + (Math.random() - 0.5) * z.radius,
+              z.z + (Math.random() - 0.5) * z.radius,
+              z.colorHex
+            );
+          }
+
+          for (const m of this.monsters) {
+            if (m.dead) continue;
+            if (Math.hypot(m.x - z.x, m.z - z.z) <= z.radius + m.radius) {
+              const { dmg, isCrit } = this.rollCrit(z.damage);
+              this.damageMonster(m, dmg, isCrit, 0, 0, 'arcane');
+            }
+          }
+        }
+      }
+
+      if (z.elapsed >= z.duration) {
+        this.renderer3d.removeTelegraphZone(z.id);
+        if (z.owner === 'enemy') {
+          this.audio.playSlam();
+          this.renderer3d.shake(0.45, 0.2);
+          this.renderer3d.spawnRingVfx(z.x, z.z, z.radius, z.colorHex, 0.35);
+          this.renderer3d.spawnVoxelBurst(z.x, 0.4, z.z, z.colorHex, 14, 6.5, 0.2);
+          if (Math.hypot(this.player.x - z.x, this.player.z - z.z) <= z.radius + this.player.radius * 0.7) {
+            this.damagePlayer(z.damage, z.x, z.z);
+          }
+        }
+        this.zones.splice(i, 1);
+      }
     }
   }
 
-  private hitEnemy(
-    enemy: Enemy,
-    enemyIndex: number,
+  private damageMonster(
+    m: Monster,
     damage: number,
     isCrit: boolean,
-    knockX: number,
-    knockY: number,
+    kbX: number,
+    kbZ: number,
     element: 'physical' | 'arcane' | 'fire' | 'lightning'
   ): void {
+    if (m.dead) return;
     const stats = this.player.getStats();
-    const died = enemy.applyDamage(damage, knockX, knockY);
+
+    m.applyDamage(damage, kbX, kbZ);
+    if (m.rarity === 'rare' || m.rarity === 'magic') {
+      this.targetElite = m;
+    }
 
     this.runStats.damageDealt += damage;
     if (isCrit) {
       this.runStats.critsLanded++;
-      this.camera.shake(4.5, 0.14);
+      this.renderer3d.shake(0.24, 0.12);
     }
     this.audio.playHit(isCrit);
 
     // Lifesteal
     if (stats.lifesteal > 0) {
       const steal = Math.max(1, Math.round(damage * stats.lifesteal));
-      const healed = this.player.heal(steal);
-      if (healed > 0) {
-        this.particles.addFloatingText(this.player.x, this.player.y - 22, `+${healed}`, '#4ade80', 13);
-      }
+      this.player.heal(steal);
     }
 
-    // Floating damage numbers (white normal, larger yellow CRIT)
-    const color = isCrit
+    const txtColor = isCrit
       ? '#fde047'
-      : element === 'arcane'
+      : element === 'lightning'
         ? '#7dd3fc'
-        : element === 'fire'
-          ? '#fdba74'
-          : element === 'lightning'
-            ? '#38bdf8'
+        : element === 'arcane'
+          ? '#c4b5fd'
+          : element === 'fire'
+            ? '#fdba74'
             : '#ffffff';
 
-    this.particles.addFloatingText(
-      enemy.x,
-      enemy.y - enemy.radius - 6,
-      isCrit ? `${damage}!` : `${damage}`,
-      color,
-      isCrit ? 24 : 17,
-      isCrit
-    );
+    this.addFloatText(m.x, 1.9, m.z, isCrit ? `${damage}!` : `${damage}`, txtColor, isCrit ? 22 : 16);
 
-    // Hit particles
-    const hitAngle = Math.atan2(knockY, knockX);
-    const hitColor =
-      enemy.kind === 'skeleton' || enemy.kind === 'golem'
-        ? '#e7e5e4'
-        : enemy.kind === 'boss'
-          ? '#e879f9'
-          : '#dc2626';
-    this.particles.emitDirectional(enemy.x, enemy.y, hitAngle, 1.1, isCrit ? 10 : 6, hitColor);
-    if (isCrit) {
-      this.particles.emitBurst(enemy.x, enemy.y, 7, '#facc15', 70, 210, 2, 4.5, 0.3, 'shard');
-    }
+    const hitVoxelCol =
+      m.kind === 'skeleton' || m.kind === 'golem'
+        ? 0xe7e5e4
+        : m.kind === 'spider' || m.kind === 'boss_gorgath'
+          ? 0x4ade80
+          : 0xdc2626;
+    this.renderer3d.spawnVoxelBurst(m.x, 0.9, m.z, hitVoxelCol, isCrit ? 8 : 4, 5.0, 0.14);
 
-    // Passive: Éclairs sur Critique
-    if (isCrit && stats.lightningOnCrit > 0 && element !== 'lightning') {
-      this.triggerCritLightning(enemy, stats.lightningOnCrit);
-    }
-
-    if (died) {
-      this.handleEnemyDeath(enemy, enemyIndex);
+    // Keystone: Storm Heart (Crits trigger Chain Lightning!) — safe because dead monsters aren't spliced mid-loop!
+    if (isCrit && stats.stormHeart && element !== 'lightning') {
+      this.triggerChainLightningFrom(m, 2);
     }
   }
 
-  private triggerCritLightning(origin: Enemy, stacks: number): void {
-    const chainTargets = this.enemies
-      .filter((e) => e.id !== origin.id && e.hp > 0 && Math.hypot(e.x - origin.x, e.y - origin.y) < 250)
-      .slice(0, stacks + 1);
+  private triggerChainLightningFrom(origin: Monster, maxTargets: number): void {
+    const targets = this.monsters
+      .filter((e) => !e.dead && e.id !== origin.id && Math.hypot(e.x - origin.x, e.z - origin.z) < 6.5)
+      .slice(0, maxTargets);
+    if (targets.length === 0) return;
 
-    if (chainTargets.length === 0) return;
     this.audio.playLightning();
+    const dmg = Math.round(this.player.getStats().spellDamage * 0.65);
+    for (const t of targets) {
+      this.renderer3d.spawnLightningBolt(origin.x, origin.z, t.x, t.z, 0x38bdf8);
+      this.damageMonster(t, dmg, false, 0, 0, 'lightning');
+    }
+  }
 
-    const dmg = Math.round(this.player.getStats().damage * (0.45 + stacks * 0.2));
-    for (const target of chainTargets) {
-      this.particles.addLightning(origin.x, origin.y, target.x, target.y);
-      const idx = this.enemies.indexOf(target);
-      if (idx !== -1) {
-        this.hitEnemy(target, idx, dmg, false, 0, 0, 'lightning');
+  /** Safe dedicated cleanup pass for all dead monsters — 100% crash-proof! */
+  private sweepDeadMonsters(): void {
+    for (let i = this.monsters.length - 1; i >= 0; i--) {
+      const m = this.monsters[i];
+      if (!m.dead) continue;
+
+      this.renderer3d.getEntityGroup().remove(m.rig.root);
+      this.monsters.splice(i, 1);
+
+      this.runStats.enemiesKilled++;
+      if (m.rarity === 'rare' || m.rarity === 'magic') this.runStats.elitesKilled++;
+      if (m.isBoss) this.runStats.bossesKilled++;
+
+      this.audio.playEnemyDeath(m.isBoss);
+      this.player.refillFlasksOnKill(m.isBoss ? 30 : m.rarity === 'rare' ? 14 : 6);
+
+      // Chunky 3D Voxel Death Shatter!
+      const burstCol =
+        m.kind === 'skeleton' || m.kind === 'golem'
+          ? 0xe7e5e4
+          : m.kind === 'spider' || m.kind === 'boss_gorgath'
+            ? 0x22c55e
+            : m.isBoss
+              ? 0xf43f5e
+              : 0x991b1b;
+      this.renderer3d.spawnVoxelBurst(m.x, 1.0, m.z, burstCol, m.isBoss ? 36 : 14, m.isBoss ? 9 : 6, 0.22);
+
+      // XP & Level-Up
+      if (this.player.gainXp(m.xpValue)) {
+        this.runStats.levelReached = this.player.level;
+        this.audio.playLevelUp();
+        this.renderer3d.spawnRingVfx(this.player.x, this.player.z, 4.2, 0xfacc15, 0.55);
+        this.addFloatText(this.player.x, 2.4, this.player.z, `NIVEAU ${this.player.level} ! (+1 PT PASSIF)`, '#fde047', 21);
+        this.pushLog(`Niveau ${this.player.level} atteint ! +1 point d'Arbre (P)`, 'quest');
+      }
+
+      // Drop Equipment & Chaos Orbs
+      this.rollLootDrop(m.x, m.z, m.rarity);
+
+      // Boss Defeated -> Spawn Exit Portal + Bonus Passive Point!
+      if (m.isBoss) {
+        this.bossDefeated = true;
+        this.portalOpen = true;
+        this.player.passivePoints += 1;
+        this.renderer3d.spawnEndPortal(this.dungeon.portalPos.x, this.dungeon.portalPos.z);
+        this.audio.playPortal();
+        this.pushLog(`${m.name} vaincu ! +1 Point Passif · Portail ouvert !`, 'unique');
+        this.addFloatText(m.x, 2.8, m.z, 'PORTAIL OUVERT ! (+1 PASSIF)', '#7dd3fc', 22);
       }
     }
   }
 
-  private handleEnemyDeath(enemy: Enemy, idx: number): void {
-    // Re-find index in case chain lightning shifted array
-    const currentIdx = this.enemies[idx]?.id === enemy.id ? idx : this.enemies.indexOf(enemy);
-    if (currentIdx !== -1) {
-      this.enemies.splice(currentIdx, 1);
-    }
-
-    this.runStats.enemiesKilled++;
-    this.audio.playEnemyDeath(enemy.kind === 'boss');
-
-    // Death burst particles
-    const burstColor =
-      enemy.kind === 'skeleton' || enemy.kind === 'golem'
-        ? '#e7e5e4'
-        : enemy.kind === 'boss'
-          ? '#f0abfc'
-          : '#ef4444';
-    this.particles.emitBurst(
-      enemy.x,
-      enemy.y,
-      enemy.kind === 'boss' ? 45 : enemy.kind === 'golem' ? 24 : 14,
-      burstColor,
-      50,
-      enemy.kind === 'boss' ? 320 : 200,
-      3,
-      6.5,
-      0.55,
-      'shard'
-    );
-
-    // XP Gems
-    this.particles.spawnXpGems(enemy.x, enemy.y, enemy.xpValue);
-
-    // Loot Drop Rolls
-    let dropChance = 0.17;
-    let minRarity: 'common' | 'magic' | 'rare' | 'legendary' | undefined;
-    if (enemy.kind === 'cultist') dropChance = 0.25;
-    else if (enemy.kind === 'golem') {
-      dropChance = 0.85;
-      minRarity = 'magic';
-    } else if (enemy.kind === 'boss') {
-      dropChance = 1.0;
-      minRarity = 'legendary';
-    }
+  private rollLootDrop(x: number, z: number, source: 'normal' | 'magic' | 'rare' | 'boss' | 'crate'): void {
+    const ilvl = this.currentAct <= 3 ? this.currentAct * 2 : 6 + this.atlasTier * 2;
+    const dropChance =
+      source === 'boss' ? 1.0 : source === 'rare' ? 0.95 : source === 'magic' ? 0.42 : source === 'crate' ? 0.55 : 0.16;
 
     if (Math.random() < dropChance) {
-      const loot = this.lootSystem.spawnDrop(enemy.x, enemy.y, this.waveManager.wave, minRarity);
-      this.audio.playLootDrop(loot.item.rarity);
-      this.runStats.lootFound++;
-      if (loot.item.rarity === 'legendary') {
-        this.runStats.legendariesFound++;
-        this.particles.addFloatingText(enemy.x, enemy.y - 36, '★ LÉGENDAIRE !', '#fb923c', 22, true);
+      const minRarity =
+        source === 'boss' ? 'unique' : source === 'rare' ? 'rare' : source === 'magic' ? 'magic' : undefined;
+      const item = generateEquipmentItem(ilvl, minRarity, this.player.classDef.weaponKind);
+      this.spawnGroundEquipment(x, z, item);
+
+      if (source === 'boss') {
+        const bonus = generateEquipmentItem(ilvl + 1, 'rare', this.player.classDef.weaponKind);
+        this.spawnGroundEquipment(x + 1.4, z + 0.8, bonus);
       }
-      // Boss drops a bonus second item too!
-      if (enemy.kind === 'boss') {
-        const bonus = this.lootSystem.spawnDrop(enemy.x + 28, enemy.y, this.waveManager.wave, 'rare');
-        this.runStats.lootFound++;
-        if (bonus.item.rarity === 'legendary') this.runStats.legendariesFound++;
+    }
+
+    // Chaos Orb Currency Drops!
+    const chaosChance = source === 'boss' ? 1.0 : source === 'rare' ? 0.35 : source === 'crate' ? 0.2 : 0.04;
+    if (Math.random() < chaosChance) {
+      const id = `loot-${seqId++}`;
+      const lx = x + (Math.random() - 0.5) * 1.4;
+      const lz = z + (Math.random() - 0.5) * 1.4;
+      this.groundLoot.push({ id, kind: 'chaos_orb', x: lx, z: lz, bobPhase: Math.random() * 6 });
+      const mesh = createLootBeamMesh('rare', true);
+      mesh.position.set(lx, 0, lz);
+      this.renderer3d.getEntityGroup().add(mesh);
+      this.lootMeshes.set(id, mesh);
+      this.audio.playLootDrop('rare');
+      this.pushLog('Loot : Orbe du Chaos !', 'rare');
+    }
+  }
+
+  private spawnGroundEquipment(x: number, z: number, item: ReturnType<typeof generateEquipmentItem>): void {
+    const id = item.id;
+    const lx = x + (Math.random() - 0.5) * 1.4;
+    const lz = z + (Math.random() - 0.5) * 1.4;
+    this.groundLoot.push({ id, kind: 'equipment', item, x: lx, z: lz, bobPhase: Math.random() * 6 });
+
+    const mesh = createLootBeamMesh(item.rarity, false);
+    mesh.position.set(lx, 0, lz);
+    this.renderer3d.getEntityGroup().add(mesh);
+    this.lootMeshes.set(id, mesh);
+
+    this.audio.playLootDrop(item.rarity);
+    this.runStats.lootFound++;
+    if (item.rarity === 'unique') {
+      this.runStats.uniquesFound++;
+      this.pushLog(`★ UNIQUE : ${item.name} !`, 'unique');
+    } else if (item.rarity === 'rare') {
+      this.pushLog(`Loot : ${item.name} [Rare]`, 'rare');
+    }
+  }
+
+  private getNearestGroundLoot(maxDist: number): GroundLoot | null {
+    let best: GroundLoot | null = null;
+    let bestD = maxDist;
+    for (const l of this.groundLoot) {
+      const d = Math.hypot(l.x - this.player.x, l.z - this.player.z);
+      if (d < bestD) {
+        bestD = d;
+        best = l;
+      }
+    }
+    return best;
+  }
+
+  private pickupLootById(lootId: string): void {
+    const idx = this.groundLoot.findIndex((l) => l.id === lootId);
+    if (idx === -1) return;
+    const loot = this.groundLoot[idx];
+
+    if (loot.kind === 'chaos_orb') {
+      this.player.chaosOrbs += 1;
+      this.audio.playEquip();
+      this.pushLog('Ramassé : Orbe du Chaos (+1)', 'rare');
+    } else if (loot.item) {
+      if (!this.player.addItemToBackpack(loot.item)) {
+        this.addFloatText(this.player.x, 2.0, this.player.z, 'SAC PLEIN !', '#f87171', 16);
+        return;
+      }
+      this.audio.playEquip();
+      this.pushLog(`Sac : ${loot.item.name}`, loot.item.rarity === 'unique' ? 'unique' : 'loot');
+    }
+
+    this.groundLoot.splice(idx, 1);
+    const mesh = this.lootMeshes.get(lootId);
+    if (mesh) {
+      this.renderer3d.getEntityGroup().remove(mesh);
+      this.lootMeshes.delete(lootId);
+    }
+    if (this.state === 'inventory') this.hud.forceRefreshModal();
+  }
+
+  private damageCratesNear(x: number, z: number, radius: number): void {
+    for (const crate of this.renderer3d.crates) {
+      if (crate.broken) continue;
+      if (Math.hypot(crate.x - x, crate.z - z) <= radius) {
+        crate.broken = true;
+        crate.mesh.visible = false;
+        this.audio.playEnemyDeath(false);
+        this.renderer3d.spawnVoxelBurst(crate.x, 0.5, crate.z, 0x854d0e, 10, 5.5, 0.18);
+        this.player.gold += 12 + Math.floor(Math.random() * 14);
+        this.rollLootDrop(crate.x, crate.z, 'crate');
       }
     }
   }
 
-  private damagePlayer(rawAmount: number, sourceX: number, sourceY: number): void {
-    const taken = this.player.takeDamage(rawAmount);
+  private damagePlayer(rawDmg: number, sx: number, sz: number): void {
+    const taken = this.player.takeDamage(rawDmg);
     if (taken <= 0) return;
-
     this.audio.playPlayerHurt();
-    this.camera.shake(7, 0.22);
-    this.particles.addFloatingText(this.player.x, this.player.y - 26, `-${taken}`, '#ef4444', 20, true);
-    const a = Math.atan2(this.player.y - sourceY, this.player.x - sourceX);
-    this.particles.emitDirectional(this.player.x, this.player.y, a, 1.2, 8, '#dc2626');
+    this.renderer3d.shake(0.38, 0.2);
+    this.addFloatText(this.player.x, 1.9, this.player.z, `-${taken}`, '#ef4444', 19);
+    this.renderer3d.spawnVoxelBurst(this.player.x, 0.7, this.player.z, 0xdc2626, 6, 4.5, 0.14);
+    void sx;
+    void sz;
 
     if (this.player.hp <= 0) {
       this.state = 'gameover';
@@ -763,149 +1321,108 @@ class Game {
     }
   }
 
-  private triggerLevelUp(): void {
-    this.runStats.levelReached = this.player.level;
-    this.audio.playLevelUp();
-    this.particles.addRing(this.player.x, this.player.y, 130, '#facc15', 7, 0.55);
-    this.particles.emitBurst(this.player.x, this.player.y, 26, '#fde047', 60, 220, 3, 6, 0.55);
-
-    const eligible = PASSIVE_POOL.filter(
-      (p) => this.player.getPassiveStacks(p.id) < p.maxStacks
-    );
-    const shuffled = [...eligible].sort(() => Math.random() - 0.5);
-    this.levelUpChoices = shuffled.slice(0, 3);
-
-    if (this.levelUpChoices.length > 0) {
-      this.state = 'levelup';
-      this.hud.forceRefreshModal();
+  private findNearestEnemyToPoint(px: number, pz: number, maxFromPoint: number, maxFromPlayer: number): Monster | null {
+    let best: Monster | null = null;
+    let bestScore = Infinity;
+    for (const m of this.monsters) {
+      if (m.dead) continue;
+      const dPlayer = Math.hypot(m.x - this.player.x, m.z - this.player.z);
+      if (dPlayer > maxFromPlayer) continue;
+      const dCursor = Math.hypot(m.x - px, m.z - pz);
+      if (dCursor < maxFromPoint && dCursor < bestScore) {
+        bestScore = dCursor;
+        best = m;
+      }
     }
+    return best;
   }
 
-  private applyPassiveChoice(passiveId: string): void {
-    this.player.addPassive(passiveId);
-    this.audio.playEquip();
-    const def = PASSIVE_POOL.find((p) => p.id === passiveId);
-    if (def) {
-      this.particles.addFloatingText(this.player.x, this.player.y - 34, def.name, '#fde047', 18, true);
+  private findNextChainTarget(x: number, z: number, exclude: Set<number>, maxDist: number): Monster | null {
+    let best: Monster | null = null;
+    let bestD = maxDist;
+    for (const m of this.monsters) {
+      if (m.dead || exclude.has(m.id)) continue;
+      const d = Math.hypot(m.x - x, m.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = m;
+      }
     }
-    this.state = 'playing';
-    this.hud.forceRefreshModal();
+    return best;
   }
 
-  private equipGroundLoot(lootId: string): void {
-    const loot = this.lootSystem.removeLoot(lootId);
-    if (!loot) return;
-    const oldItem = this.player.equipItem(loot.item);
-    this.player.inventory.unshift(oldItem);
-    if (this.player.inventory.length > 16) {
-      this.player.inventory.pop();
-    }
-    this.audio.playEquip();
-    this.particles.addRing(
-      this.player.x,
-      this.player.y,
-      58,
-      RARITY_META[loot.item.rarity].color,
-      4,
-      0.32
-    );
-    this.particles.addFloatingText(
-      this.player.x,
-      this.player.y - 34,
-      `Équipé : ${loot.item.name}`,
-      RARITY_META[loot.item.rarity].color,
-      14
-    );
-  }
-
-  private equipFromBag(itemId: string): void {
-    const idx = this.player.inventory.findIndex((i) => i.id === itemId);
-    if (idx === -1) return;
-    const [item] = this.player.inventory.splice(idx, 1);
-    const oldItem = this.player.equipItem(item);
-    this.player.inventory.splice(idx, 0, oldItem);
-    this.audio.playEquip();
-    this.hud.forceRefreshModal();
-  }
-
-  private render(): void {
-    const ctx = this.ctx;
-    const vw = this.camera.viewWidth;
-    const vh = this.camera.viewHeight;
-
-    ctx.fillStyle = '#09070b';
-    ctx.fillRect(0, 0, vw, vh);
-
-    ctx.save();
-    this.camera.applyTransform(ctx);
-
-    // 1. Stone dungeon floor
-    this.arena.drawFloor(ctx);
-
-    // 2. Ground layer effects: XP gems, shockwaves, telegraphed AoE zones, spawn portals
-    this.particles.drawGroundLayer(ctx);
-    this.projectiles.drawZones(ctx);
-    this.waveManager.drawPortals(ctx, this.time);
-
-    // 3. Loot beams on the ground
-    const nearestLoot =
-      this.state === 'playing'
-        ? this.lootSystem.getNearestLoot(this.player.x, this.player.y, 118)
-        : null;
-    this.lootSystem.draw(ctx, this.time, nearestLoot?.id ?? null);
-
-    // 4. Pillars & Wall Torches
-    this.arena.drawPillarsAndTorches(ctx, this.time);
-
-    // 5. Entities sorted roughly by Y for nice depth
-    const drawables: Array<{ y: number; draw: () => void }> = [];
-    drawables.push({
-      y: this.player.y,
-      draw: () => this.player.draw(ctx, this.time),
+  private addFloatText(x: number, y: number, z: number, text: string, color: string, size: number): void {
+    this.floatingDamages.push({
+      id: seqId++,
+      x: x + (Math.random() - 0.5) * 0.4,
+      y,
+      z: z + (Math.random() - 0.5) * 0.4,
+      text,
+      color,
+      size,
+      life: 0.75,
+      maxLife: 0.75,
     });
-    for (const enemy of this.enemies) {
-      drawables.push({
-        y: enemy.y,
-        draw: () => enemy.draw(ctx, this.time),
-      });
-    }
-    drawables.sort((a, b) => a.y - b.y);
-    for (const d of drawables) d.draw();
-
-    // 6. Projectiles & Top VFX (slashes, lightning, particles, floating damage numbers)
-    this.projectiles.drawProjectiles(ctx);
-    this.particles.drawTopLayer(ctx);
-
-    ctx.restore();
-
-    // 7. Dynamic Vignette & Warm Corgi Light Halo (screen space)
-    const corgiScreen = this.camera.worldToScreen(this.player.x, this.player.y);
-    this.arena.drawLightingAndVignette(ctx, vw, vh, corgiScreen.x, corgiScreen.y, this.time);
   }
 
   private renderHud(): void {
-    const boss = this.enemies.find((e) => e.kind === 'boss') ?? null;
-    const nearestLoot =
-      this.state === 'playing'
-        ? this.lootSystem.getNearestLoot(this.player.x, this.player.y, 118)
-        : null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const boss =
+      this.monsters.find(
+        (m) =>
+          m.isBoss &&
+          !m.dead &&
+          (m.aggroed || Math.hypot(m.x - this.player.x, m.z - this.player.z) < 17)
+      ) ?? null;
+
+    const nearestLoot = this.getNearestGroundLoot(4.2);
+    const lootViews: GroundLootView[] = [];
+    for (const l of this.groundLoot) {
+      const dist = Math.hypot(l.x - this.player.x, l.z - this.player.z);
+      if (dist > 15) continue;
+      const proj = this.renderer3d.worldToScreen(l.x, 1.4, l.z, vw, vh);
+      if (!proj.visible) continue;
+      lootViews.push({
+        loot: l,
+        screenX: proj.x,
+        screenY: proj.y,
+        isNearest: nearestLoot?.id === l.id,
+      });
+    }
+
+    const damageViews: FloatingDamageView[] = [];
+    for (const f of this.floatingDamages) {
+      const proj = this.renderer3d.worldToScreen(f.x, f.y, f.z, vw, vh);
+      if (!proj.visible) continue;
+      damageViews.push({
+        id: f.id,
+        x: proj.x,
+        y: proj.y,
+        text: f.text,
+        color: f.color,
+        size: f.size,
+        opacity: Math.max(0, Math.min(1, (f.life / f.maxLife) * 1.4)),
+      });
+    }
 
     this.hud.render({
       state: this.state,
+      selectedClass: this.selectedClass,
       player: this.player,
-      wave: this.waveManager.wave,
-      endlessMode: this.waveManager.endlessMode,
-      enemiesRemaining: this.waveManager.getRemainingCount(this.enemies.length),
+      dungeon: this.dungeon,
       boss,
-      waveBannerText: this.waveManager.waveBannerText,
-      waveBannerTimer: this.waveManager.waveBannerTimer,
-      nearestLoot,
-      levelUpChoices: this.levelUpChoices,
+      targetElite: this.targetElite,
+      bossDefeated: this.bossDefeated,
+      portalOpen: this.portalOpen,
+      zoneBannerTimer: this.zoneBannerTimer,
+      combatLog: this.combatLog,
+      lootViews,
+      damageViews,
       runStats: this.runStats,
       muted: this.audio.muted,
-      autoLoot: this.autoLoot,
     });
   }
 }
 
-new Game();
+new PathOfCorgiGame();

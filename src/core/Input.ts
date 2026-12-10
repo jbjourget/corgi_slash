@@ -6,6 +6,7 @@ export class Input {
   private mouseButtonsDown = new Set<number>();
   private mouseButtonsPressed = new Set<number>();
   public mouseScreen: Vec2 = { x: 0, y: 0 };
+  public wheelDelta = 0;
 
   private canvas: HTMLCanvasElement;
 
@@ -16,7 +17,6 @@ export class Input {
 
   private bindEvents(): void {
     window.addEventListener('keydown', (e) => {
-      // Prevent scrolling / tab focus jumps during gameplay
       if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
       }
@@ -57,30 +57,43 @@ export class Input {
       this.mouseButtonsDown.delete(e.button);
     });
 
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        this.wheelDelta += Math.sign(e.deltaY);
+      },
+      { passive: true }
+    );
+
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
     });
   }
 
   /**
-   * Uses physical key codes so both AZERTY (ZQSD) and QWERTY (WASD)
-   * work seamlessly without conflicting with A (KeyQ on AZERTY) for Os Spectral.
+   * Maps screen-relative ZQSD / WASD / Arrows into isometric world-space (x, z)
+   * where camera sits at (+1, +1, +1) looking toward (0, 0, 0).
    */
-  public getMoveVector(): Vec2 {
-    let x = 0;
-    let y = 0;
+  public getIsometricMoveVector(): { x: number; z: number } {
+    let sx = 0; // screen right
+    let sy = 0; // screen down
 
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) y -= 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) y += 1;
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) x -= 1;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) x += 1;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) sy -= 1;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) sy += 1;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) sx -= 1;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) sx += 1;
 
-    const len = Math.hypot(x, y);
+    if (sx === 0 && sy === 0) return { x: 0, z: 0 };
+
+    // Screen Right in iso = (+1, -1); Screen Down in iso = (+1, +1)
+    let wx = sx + sy;
+    let wz = -sx + sy;
+    const len = Math.hypot(wx, wz);
     if (len > 0) {
-      x /= len;
-      y /= len;
+      wx /= len;
+      wz /= len;
     }
-    return { x, y };
+    return { x: wx, z: wz };
   }
 
   public isMouseDown(button: number): boolean {
@@ -91,17 +104,16 @@ export class Input {
     return this.mouseButtonsPressed.has(button);
   }
 
-  public isKeyDown(code: string): boolean {
-    return this.keysDown.has(code);
-  }
-
   public wasKeyPressed(code: string): boolean {
     return this.keysPressed.has(code);
   }
 
-  /** E or A on AZERTY (KeyQ), E or Q on QWERTY */
-  public wasSpectralBonePressed(): boolean {
+  public wasSkillEPressed(): boolean {
     return this.keysPressed.has('KeyE') || this.keysPressed.has('KeyQ');
+  }
+
+  public wasSkillRPressed(): boolean {
+    return this.keysPressed.has('KeyR');
   }
 
   public wasDashPressed(): boolean {
@@ -116,6 +128,10 @@ export class Input {
     return this.keysPressed.has('KeyI') || this.keysPressed.has('Tab');
   }
 
+  public wasTreePressed(): boolean {
+    return this.keysPressed.has('KeyP') || this.keysPressed.has('KeyT');
+  }
+
   public wasEscapePressed(): boolean {
     return this.keysPressed.has('Escape');
   }
@@ -123,5 +139,6 @@ export class Input {
   public endFrame(): void {
     this.keysPressed.clear();
     this.mouseButtonsPressed.clear();
+    this.wheelDelta = 0;
   }
 }

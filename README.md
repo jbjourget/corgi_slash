@@ -11,29 +11,37 @@
           |_| |_|   |_| |_|
 ```
 
-> *« Dans les ténèbres éternelles du Donjon des Croquettes Maudites, un seul héros à pattes courtes ose encore tenir une lame trop grande pour lui. »*
+> *« Dans les cryptes oubliées, les marais putrides et le creuset abyssal, un héros à pattes courtes forge sa légende à travers l'Atlas. »*
 
-**Path of Corgi** est un **Hack & Slash Action-RPG 2D** en vue de dessus, d'ambiance *Dark Fantasy* gothique et parodique, entièrement réalisé en **rendu procédural (0 asset externe)** avec **Vite + TypeScript + HTML5 Canvas 2D + Web Audio API**.
+**Path of Corgi** est un **Hack & Slash Action-RPG Dark Fantasy isométrique en Voxel 3D**, inspiré de **Path of Exile**, réalisé en **rendu 100 % procédural** avec **Vite + TypeScript + Three.js + Web Audio API**.
+
+## ✨ Fonctionnalités
+
+- **Style Voxel 3D Isométrique Dark Fantasy** : donjons générés procéduralement avec ombres dynamiques, torches vacillantes, eau/marais/lave en fusion, cristaux abyssaux et explosions voxel.
+- **4 Classes de Départ** sur un **Arbre de Compétences Passives interconnecté à la PoE** (4 départs, 16 Notables, 6 Keystones transformatrices) :
+  - **Templier du Chenil** (*FOR/INT* · Espadon sacré, Aboiement Sacré, Sol Consacré)
+  - **Maraudeur de Fer** (*FOR* · Marteau de guerre, Fissure Sismique, Cri de Guerre)
+  - **Rôdeur des Terres** (*DEX* · Arc runique, Salve Ardente, Flèche Foudroyante)
+  - **Sorcier Runique** (*INT* · Bâton arcanique, Arc Électrique en chaîne, Orbe & Tempête)
+- **Campagne en 3 Actes Procéduraux + Mode Infini (Atlas du Néant)** :
+  1. **Acte I — La Crypte Oubliée** (Boss : *L'Archi-Chat Nécromancien Malakai*)
+  2. **Acte II — Les Marais des Déchus** (Boss : *Gor'gath, l'Essaim Putride*)
+  3. **Acte III — Le Creuset Abyssal** (Boss : *Malphor, Héraut du Néant*)
+  4. **Atlas du Néant (Infini)** : cartes procédurales à tiers croissants avec modificateurs de carte.
+- **Inventaire ARPG complet & Artisanat** : 6 emplacements d'équipement (Arme, Casque, Armure, Collier, Anneau, Bottes), sac de 24 emplacements, 4 raretés (Commun, Magique, Rare, Unique), flacons rechargeables (`1`, `2`, `3`) et **Orbes du Chaos** pour relancer les affixes des objets Rares.
 
 ## 🎮 Contrôles
 
 | Action | Touche (AZERTY / QWERTY) |
 | :--- | :--- |
-| **Déplacement** | `ZQSD` / `WASD` ou `Flèches` |
-| **Visée** | Curseur de la souris |
-| **Coup d'Épée** | `Clic Gauche` |
+| **Déplacement isométrique** | `ZQSD` / `WASD` ou `Flèches` |
+| **Compétences** | `Clic Gauche` · `Clic Droit` · `E` / `A` · `R` |
 | **Zoomies (Dash + i-frames)** | `Espace` |
-| **Aboiement Arcanique** | `Clic Droit` |
-| **Os Spectral** | `E` ou `A` (`Q` sur QWERTY) |
-| **Ramasser / Équiper un loot** | `F` |
+| **Flacons (Vie / Mana / Vif-Argent)** | `1` · `2` · `3` |
+| **Ramasser un objet au sol** | `F` ou clic sur l'étiquette |
 | **Inventaire** | `I` ou `Tab` |
-| **Pause** | `Échap` |
-
-## ✨ Fonctionnalités (v1)
-
-- **100 % Procédural** : sol de donjon fissuré, torches vacillantes, éclairage dynamique, corgi vectoriel animé avec épée géante dans la gueule et synthétiseur Web Audio API.
-- **Run en 5 vagues + Mode Infini** : Squelettes Chétifs, Chats-Cultistes, Golems d'Os et le Boss **L'Archi-Chat Nécromancien**.
-- **Loot & Progression ARPG** : Épées et Colliers Runiques (Commun, Magique, Rare, Légendaire) avec rayons lumineux au sol, comparaison rapide, gemmes d'XP et choix de 1 passif parmi 3 à chaque niveau.
+| **Arbre de compétences passives** | `P` ou `T` |
+| **Zoom caméra** | Molette de la souris |
 
 ## 🚀 Lancer en local
 
@@ -41,11 +49,3 @@
 npm install
 npm run dev
 ```
-
-## 📦 Build & Déploiement
-
-```bash
-npm run build
-```
-
-Le dépôt inclut un workflow GitHub Actions (`.github/workflows/deploy.yml`) déployant automatiquement la branche `main` sur **GitHub Pages**.
