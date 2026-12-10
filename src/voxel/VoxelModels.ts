@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MonsterKind, Rarity, WeaponKind } from '../types';
 import { RARITY_META } from '../types';
 import { getSharedPropMaterials } from './VoxelTextures';
+import { trySwapWithGlb } from './ModelRegistry';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -230,6 +231,7 @@ export function createCorgiRig(
 
   // Weapon Pivot anchored cleanly at the right side of snout/mouth
   const weaponPivot = new THREE.Group();
+  weaponPivot.name = 'weapon_pivot';
   weaponPivot.position.set(0.46, 0.72, 0.56);
   bodyGroup.add(weaponPivot);
 
@@ -256,6 +258,9 @@ export function createCorgiRig(
 
   rebuildWeapon(weaponKind, 'common');
   rebuildGear(helmetColor, armorColor, 'common');
+
+  // Swap body with custom corgi_hero.glb if present in public/models/ (keeps dynamic equipped weapon!)
+  trySwapWithGlb('corgi_hero', bodyGroup, 1.0, ['weapon_pivot']);
 
   const flashMat = getVoxelMaterial(0xffffff, 0xff4444, 0.9);
   const originalMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
@@ -498,6 +503,9 @@ export function createMonsterRig(
     if (!flashing) savedMats.clear();
   };
 
+  // Swap with custom public/models/<kind>.glb if available (inherits rarity scale, aura ring, shadows & hit-flash!)
+  trySwapWithGlb(kind, body, 1.0);
+
   return { root, body, weaponArm, setHitFlash };
 }
 
@@ -509,36 +517,38 @@ export function createLootBeamMesh(rarity: Rarity, isChaosOrb = false, customCol
   itemMesh.name = 'loot_spin';
   if (customColorHex) {
     // Faceted glowing Support Gem!
-    addVoxelBox(itemMesh, 0.34, 0.44, 0.34, 0, 0.48, 0, color, color, 1.6, 0.2, 0.4);
-    addVoxelBox(itemMesh, 0.44, 0.2, 0.2, 0, 0.48, 0, 0xffffff, color, 1.8);
+    addVoxelBox(itemMesh, 0.28, 0.38, 0.28, 0, 0.42, 0, color, color, 1.6, 0.2, 0.4);
+    addVoxelBox(itemMesh, 0.36, 0.16, 0.16, 0, 0.42, 0, 0xffffff, color, 1.8);
   } else if (isChaosOrb) {
-    addVoxelBox(itemMesh, 0.36, 0.36, 0.36, 0, 0.42, 0, 0xf59e0b, 0xf59e0b, 1.4);
-    addVoxelBox(itemMesh, 0.2, 0.2, 0.4, 0, 0.42, 0, 0xfef08a, 0xfef08a, 1.7);
+    addVoxelBox(itemMesh, 0.3, 0.3, 0.3, 0, 0.38, 0, 0xf59e0b, 0xf59e0b, 1.4);
+    addVoxelBox(itemMesh, 0.18, 0.18, 0.34, 0, 0.38, 0, 0xfef08a, 0xfef08a, 1.7);
   } else {
-    addVoxelBox(itemMesh, 0.32, 0.32, 0.32, 0, 0.42, 0, color, color, 1.0);
-    addVoxelBox(itemMesh, 0.42, 0.12, 0.12, 0, 0.42, 0, 0xffffff, color, 1.2);
+    addVoxelBox(itemMesh, 0.28, 0.28, 0.28, 0, 0.36, 0, color, color, 1.0);
+    addVoxelBox(itemMesh, 0.36, 0.1, 0.1, 0, 0.36, 0, 0xffffff, color, 1.2);
   }
   group.add(itemMesh);
 
+  // Sleek translucent additive light pillar (refined like PoE/Diablo!)
   const beamHeight = customColorHex
-    ? 4.6
+    ? 4.2
     : isChaosOrb
-      ? 4.4
+      ? 4.0
       : rarity === 'unique'
-        ? 6.8
+        ? 5.8
         : rarity === 'rare'
-          ? 4.8
+          ? 3.8
           : rarity === 'magic'
-            ? 3.2
-            : 2.0;
-  const beamRadius = rarity === 'unique' ? 0.24 : rarity === 'rare' || customColorHex ? 0.17 : 0.11;
-  const beamGeo = new THREE.CylinderGeometry(beamRadius * 0.35, beamRadius, beamHeight, 8, 1, true);
+            ? 2.4
+            : 1.4;
+  const beamRadius = rarity === 'unique' ? 0.12 : rarity === 'rare' || customColorHex ? 0.08 : 0.05;
+  const beamGeo = new THREE.CylinderGeometry(beamRadius * 0.25, beamRadius, beamHeight, 8, 1, true);
   const beamMat = new THREE.MeshBasicMaterial({
     color,
     transparent: true,
-    opacity: rarity === 'unique' || customColorHex ? 0.65 : rarity === 'rare' ? 0.48 : 0.3,
+    opacity: rarity === 'unique' || customColorHex ? 0.38 : rarity === 'rare' ? 0.28 : rarity === 'magic' ? 0.18 : 0.1,
     side: THREE.DoubleSide,
     depthWrite: false,
+    blending: THREE.AdditiveBlending,
   });
   const beam = new THREE.Mesh(beamGeo, beamMat);
   beam.position.y = beamHeight / 2;
@@ -559,9 +569,11 @@ export function createStrongboxMesh(): THREE.Group {
     new THREE.RingGeometry(0.95, 1.25, 24),
     new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })
   );
+  ring.name = 'aura_ring';
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.06;
   g.add(ring);
+  trySwapWithGlb('strongbox', g, 1.0, ['aura_ring']);
   return g;
 }
 
@@ -598,6 +610,7 @@ export function createNpcBlacksmithMesh(): THREE.Group {
   addVoxelBox(g, 0.18, 0.3, 0.14, -0.22, 1.38, 0.44, 0xc26520);
   addVoxelBox(g, 0.18, 0.3, 0.14, 0.22, 1.38, 0.44, 0xc26520);
   addVoxelBox(g, 0.58, 0.14, 0.16, 0, 1.16, 0.7, 0xfacc15, 0xf59e0b, 0.9); // brass goggles
+  trySwapWithGlb('npc_blacksmith', g, 1.0);
   return g;
 }
 
@@ -755,6 +768,7 @@ export function createChiseledPillarMesh(isMossy: boolean, isAbyss: boolean): TH
   addTexturedBox(g, 0.24, 0.14, 0.26, -0.88, 0.07, 0.72, pm.darkStone);
   // Warm amber rune sconce
   addVoxelBox(g, 0.22, 0.28, 1.18, 0, 1.85, 0, 0xf59e0b, 0xd97706, 1.45);
+  trySwapWithGlb('pillar_crypt', g, 1.0);
   return g;
 }
 
@@ -775,6 +789,7 @@ export function createSarcophagusMesh(isMossy: boolean): THREE.Group {
   addTexturedBox(g, 0.68, 0.1, 0.18, 0, 1.2, -0.22, pm.darkStone);
   // Broken rubble chip beside base
   addTexturedBox(g, 0.3, 0.14, 0.28, 0.88, 0.07, 0.65, mainMat);
+  trySwapWithGlb('sarcophagus', g, 1.0);
   return g;
 }
 
@@ -840,6 +855,7 @@ export function createAbyssalCrystalClusterMesh(): THREE.Group {
     m.scale.setScalar(sc);
     g.add(m);
   }
+  trySwapWithGlb('crystal_abyss', g, 1.0);
   return g;
 }
 
@@ -869,6 +885,7 @@ export function createWetlandsHutMesh(): THREE.Group {
   addTexturedBox(g, 2.35, 0.36, 2.2, 0, 2.38, 0, pm.mossyStone);
   addTexturedBox(g, 1.65, 0.34, 1.75, -0.15, 2.72, 0, pm.darkWood);
   addTexturedBox(g, 0.85, 0.26, 1.35, -0.1, 2.98, 0, pm.darkWood);
+  trySwapWithGlb('hut_wetlands', g, 1.0);
   return g;
 }
 
@@ -893,6 +910,7 @@ export function createGnarledTreeMesh(): THREE.Group {
   addVoxelBox(g, 0.14, 0.65, 0.14, 1.05, 1.85, 0.05, 0x3b4d2b);
   addVoxelBox(g, 0.14, 0.55, 0.14, -0.15, 2.05, 0.92, 0x344626);
   addVoxelBox(g, 0.12, 0.5, 0.12, -0.82, 2.52, -0.22, 0x3b4d2b);
+  trySwapWithGlb('tree_wetlands', g, 1.0);
   return g;
 }
 

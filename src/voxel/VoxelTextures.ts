@@ -38,6 +38,10 @@ export function setWaterEnvMap(envTex: THREE.Texture): void {
   }
 }
 
+export function getTextureAnisotropy(): number {
+  return maxAnisotropy;
+}
+
 export function setTextureAnisotropy(maxAniso: number): void {
   maxAnisotropy = Math.max(1, Math.min(8, maxAniso));
   for (const tex of textureCache.values()) {
@@ -59,47 +63,13 @@ function getFallbackDiffCanvas(): HTMLCanvasElement {
   return c;
 }
 
-function pixelateToHdVoxelCanvas(img: HTMLImageElement, targetRes: number, boostContrast: boolean): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  c.width = targetRes;
-  c.height = targetRes;
-  const ctx = c.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'medium';
-  ctx.drawImage(img, 0, 0, targetRes, targetRes);
-
-  if (boostContrast) {
-    const id = ctx.getImageData(0, 0, targetRes, targetRes);
-    const d = id.data;
-    // Slight dark-fantasy micro-contrast so voxel stone blocks pop sharply
-    for (let i = 0; i < d.length; i += 4) {
-      d[i] = Math.max(0, Math.min(255, Math.round((d[i] - 110) * 1.16 + 110)));
-      d[i + 1] = Math.max(0, Math.min(255, Math.round((d[i + 1] - 110) * 1.16 + 110)));
-      d[i + 2] = Math.max(0, Math.min(255, Math.round((d[i + 2] - 110) * 1.16 + 110)));
-    }
-    ctx.putImageData(id, 0, 0);
-  }
-  return c;
-}
-
 function loadPbrMap(pack: string, kind: 'diff' | 'nor_gl' | 'arm' | 'rough', isColor: boolean): THREE.Texture {
   const key = `${pack}/${kind}`;
   const existing = textureCache.get(key);
   if (existing) return existing;
 
   const url = `${BASE_TEX_URL}${pack}/${kind}.webp`;
-  const tex = loader.load(url, (loadedTex) => {
-    const srcImg = loadedTex.image as HTMLImageElement;
-    if (srcImg && srcImg.width > 128) {
-      // HD-Voxel texel quantization: keeps Poly Haven's rich stone/brick composition + PBR normals,
-      // while showing crisp micro-voxel texels (~4cm squares) instead of smooth photo blur!
-      const gridRes = kind === 'nor_gl' ? 128 : 96;
-      (loadedTex as THREE.Texture<unknown>).image = pixelateToHdVoxelCanvas(srcImg, gridRes, isColor);
-      loadedTex.magFilter = THREE.NearestFilter;
-      loadedTex.minFilter = THREE.NearestMipmapLinearFilter;
-      loadedTex.needsUpdate = true;
-    }
-  });
+  const tex = loader.load(url);
   if (isColor) {
     // Neutral fallback color while WebP streams in so geometry never flashes pitch black
     (tex as THREE.Texture<unknown>).image = getFallbackDiffCanvas();
@@ -107,8 +77,8 @@ function loadPbrMap(pack: string, kind: 'diff' | 'nor_gl' | 'arm' | 'rough', isC
   }
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.anisotropy = maxAnisotropy;
   textureCache.set(key, tex);
   return tex;
@@ -422,31 +392,31 @@ export function getBiomeMaterials(biome: BiomeId): BiomeMaterialSet {
       hazardNormalTexture: water.normalTex,
     };
   } else if (biome === 'crypt') {
-    const water = buildDarkReflectiveWaterMaterial([12, 24, 30], [24, 46, 54], 0x0c242e, 0.26, 29);
+    const water = buildDarkReflectiveWaterMaterial([14, 28, 36], [28, 54, 64], 0x0e2a36, 0.28, 29);
     set = {
       floor: createPolyHavenMaterial({
         pack: 'crypt_flagstones',
         hasArm: true,
-        tint: 0xb6bdd0,
-        normalStrength: 1.55,
-        roughness: 0.88,
+        tint: 0xdce3f2,
+        normalStrength: 1.75,
+        roughness: 0.86,
         metalness: 0.1,
       }),
       wall: createPolyHavenMaterial({
         pack: 'medieval_blocks_03',
         hasArm: true,
-        tint: 0x9aa4bc,
-        normalStrength: 1.65,
-        roughness: 0.94,
+        tint: 0xb2bdd6,
+        normalStrength: 1.8,
+        roughness: 0.92,
         metalness: 0.08,
       }),
       wallCap: createPolyHavenMaterial({
         pack: 'cobblestone_floor_03',
         hasArm: false,
         hasRough: true,
-        tint: 0x747c90,
-        normalStrength: 1.25,
-        roughness: 0.95,
+        tint: 0x8b95ad,
+        normalStrength: 1.35,
+        roughness: 0.94,
         metalness: 0.06,
       }),
       hazard: water.mat,
