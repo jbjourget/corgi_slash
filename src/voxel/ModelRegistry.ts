@@ -40,6 +40,11 @@ export const AVAILABLE_GLB_MODELS = new Set<ModelKey>([
   'cultist',
   'golem',
   'boss_malakai',
+  'zombie',
+  'spider',
+  'voidling',
+  'boss_gorgath',
+  'boss_malphor',
 ]);
 
 const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
