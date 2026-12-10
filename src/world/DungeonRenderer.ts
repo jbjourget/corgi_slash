@@ -10,16 +10,21 @@ import { buildChunkedDungeonMeshes, type TerrainChunk } from './VoxelChunkMesher
 import {
   addTexturedBox,
   addVoxelBox,
+  createAbyssalCrystalClusterMesh,
   createBarrelClusterMesh,
   createBonePileMesh,
   createBreachMesh,
   createCampfireMesh,
+  createChiseledPillarMesh,
+  createGnarledTreeMesh,
   createGothicArchwayMesh,
   createMapDeviceMesh,
   createNpcBlacksmithMesh,
   createObsidianMonolithMesh,
   createRubblePileMesh,
+  createSarcophagusMesh,
   createStrongboxMesh,
+  createWetlandsHutMesh,
   getVoxelMaterial,
 } from '../voxel/VoxelModels';
 import {
@@ -507,18 +512,16 @@ export class DungeonRenderer {
     g.rotation.y = p.rotY;
     g.scale.setScalar(p.scale);
 
-    const stoneMain = biome === 'wetlands' ? pm.mossyStone : biome === 'abyss' ? pm.darkStone : pm.carvedStone;
-
     if (p.kind === 'pillar') {
-      addTexturedBox(g, 1.54, 0.42, 1.54, 0, 0.21, 0, pm.darkStone);
-      addTexturedBox(g, 1.16, 2.8, 1.16, 0, 1.8, 0, stoneMain);
-      addTexturedBox(g, 1.48, 0.36, 1.48, 0, 3.3, 0, pm.darkStone);
-      addVoxelBox(g, 0.3, 0.3, 1.2, 0, 2.0, 0, 0xf59e0b, 0xd97706, 1.4);
+      g = createChiseledPillarMesh(biome === 'wetlands', biome === 'abyss');
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     } else if (p.kind === 'sarcophagus') {
-      addTexturedBox(g, 1.25, 0.85, 2.1, 0, 0.42, 0, stoneMain);
-      addTexturedBox(g, 1.38, 0.24, 2.22, 0, 0.94, 0, pm.carvedStone);
-      addTexturedBox(g, 0.16, 0.12, 1.1, 0, 1.1, 0, pm.darkStone);
-      addTexturedBox(g, 0.65, 0.12, 0.16, 0, 1.1, -0.25, pm.darkStone);
+      g = createSarcophagusMesh(biome === 'wetlands');
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     } else if (p.kind === 'torch') {
       addTexturedBox(g, 0.22, 1.55, 0.22, 0, 0.78, 0, pm.ironMetal);
       addTexturedBox(g, 0.44, 0.2, 0.44, 0, 1.6, 0, pm.ironMetal);
@@ -527,21 +530,20 @@ export class DungeonRenderer {
       this.torchFlames.push(flame);
       this.torchPositions.push({ x: p.x, z: p.z });
     } else if (p.kind === 'hut') {
-      addTexturedBox(g, 2.5, 1.8, 2.2, 0, 0.9, 0, pm.woodPlank);
-      addVoxelBox(g, 0.75, 1.2, 0.2, 0, 0.6, 1.12, 0x100c08);
-      addTexturedBox(g, 2.8, 0.45, 2.6, 0, 1.95, 0, pm.darkWood);
-      addTexturedBox(g, 2.2, 0.45, 2.2, 0, 2.38, 0, pm.darkWood);
-      addTexturedBox(g, 1.4, 0.45, 1.6, 0, 2.8, 0, pm.darkWood);
+      g = createWetlandsHutMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     } else if (p.kind === 'tree') {
-      addTexturedBox(g, 0.55, 2.4, 0.55, 0, 1.2, 0, pm.darkWood);
-      addTexturedBox(g, 1.35, 0.32, 0.32, 0.45, 2.1, 0, pm.darkWood);
-      addTexturedBox(g, 0.32, 0.32, 1.25, -0.25, 2.3, 0.4, pm.darkWood);
-      addTexturedBox(g, 0.24, 0.85, 0.24, 0.95, 2.5, 0, pm.darkWood);
-      addTexturedBox(g, 0.24, 0.75, 0.24, -0.5, 2.65, -0.35, pm.darkWood);
+      g = createGnarledTreeMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     } else if (p.kind === 'crystal') {
-      addVoxelBox(g, 0.65, 2.5, 0.65, 0, 1.25, 0, 0xf43f5e, 0xe11d48, 1.85, 0.16, 0.35);
-      addVoxelBox(g, 0.48, 1.7, 0.48, 0.55, 0.85, 0.25, 0xd946ef, 0xc026d3, 1.75, 0.16, 0.35);
-      addVoxelBox(g, 0.44, 1.35, 0.44, -0.48, 0.68, -0.22, 0xfb7185, 0xf43f5e, 1.95, 0.16, 0.35);
+      g = createAbyssalCrystalClusterMesh();
+      g.position.set(p.x, 0, p.z);
+      g.rotation.y = p.rotY;
+      g.scale.setScalar(p.scale);
     } else if (p.kind === 'crate') {
       addTexturedBox(g, 0.9, 0.85, 0.9, 0, 0.42, 0, pm.woodPlank);
       addTexturedBox(g, 0.96, 0.14, 0.96, 0, 0.72, 0, pm.darkWood);

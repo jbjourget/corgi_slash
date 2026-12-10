@@ -59,13 +59,47 @@ function getFallbackDiffCanvas(): HTMLCanvasElement {
   return c;
 }
 
+function pixelateToHdVoxelCanvas(img: HTMLImageElement, targetRes: number, boostContrast: boolean): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = targetRes;
+  c.height = targetRes;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(img, 0, 0, targetRes, targetRes);
+
+  if (boostContrast) {
+    const id = ctx.getImageData(0, 0, targetRes, targetRes);
+    const d = id.data;
+    // Slight dark-fantasy micro-contrast so voxel stone blocks pop sharply
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.max(0, Math.min(255, Math.round((d[i] - 110) * 1.16 + 110)));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round((d[i + 1] - 110) * 1.16 + 110)));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round((d[i + 2] - 110) * 1.16 + 110)));
+    }
+    ctx.putImageData(id, 0, 0);
+  }
+  return c;
+}
+
 function loadPbrMap(pack: string, kind: 'diff' | 'nor_gl' | 'arm' | 'rough', isColor: boolean): THREE.Texture {
   const key = `${pack}/${kind}`;
   const existing = textureCache.get(key);
   if (existing) return existing;
 
   const url = `${BASE_TEX_URL}${pack}/${kind}.webp`;
-  const tex = loader.load(url);
+  const tex = loader.load(url, (loadedTex) => {
+    const srcImg = loadedTex.image as HTMLImageElement;
+    if (srcImg && srcImg.width > 128) {
+      // HD-Voxel texel quantization: keeps Poly Haven's rich stone/brick composition + PBR normals,
+      // while showing crisp micro-voxel texels (~4cm squares) instead of smooth photo blur!
+      const gridRes = kind === 'nor_gl' ? 128 : 96;
+      (loadedTex as THREE.Texture<unknown>).image = pixelateToHdVoxelCanvas(srcImg, gridRes, isColor);
+      loadedTex.magFilter = THREE.NearestFilter;
+      loadedTex.minFilter = THREE.NearestMipmapLinearFilter;
+      loadedTex.needsUpdate = true;
+    }
+  });
   if (isColor) {
     // Neutral fallback color while WebP streams in so geometry never flashes pitch black
     (tex as THREE.Texture<unknown>).image = getFallbackDiffCanvas();
@@ -73,8 +107,8 @@ function loadPbrMap(pack: string, kind: 'diff' | 'nor_gl' | 'arm' | 'rough', isC
   }
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.anisotropy = maxAnisotropy;
   textureCache.set(key, tex);
   return tex;
@@ -244,7 +278,7 @@ function buildMoltenLavaMaterial(): {
   tex: THREE.CanvasTexture;
   normalTex: THREE.CanvasTexture;
 } {
-  const size = 256;
+  const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -260,25 +294,27 @@ function buildMoltenLavaMaterial(): {
       const n2 = Math.cos((nx * 3 - ny * 4) * twoPi + Math.sin(nx * 2 * twoPi) * 1.1);
       const n3 = Math.sin((nx * 6 + ny * 5) * twoPi) * 0.45;
       const ridge = 1 - Math.abs(n1 * 0.55 + n2 * 0.35 + n3 * 0.25);
-      const heat = Math.pow(Math.max(0, Math.min(1, ridge)), 2.2);
+      const heat = Math.pow(Math.max(0, Math.min(1, ridge)), 2.0);
 
-      let r = 34;
-      let g = 18;
-      let b = 22;
-      if (heat > 0.78) {
+      let r = 28;
+      let g = 14;
+      let b = 18;
+      if (heat > 0.76) {
         r = 255;
-        g = 235;
-        b = 128;
-      } else if (heat > 0.52) {
-        const t = (heat - 0.52) / 0.26;
-        r = Math.round(230 + 25 * t);
-        g = Math.round(84 + 140 * t);
-        b = Math.round(18 + 60 * t);
-      } else if (heat > 0.3) {
-        const t = (heat - 0.3) / 0.22;
-        r = Math.round(62 + 165 * t);
-        g = Math.round(22 + 60 * t);
-        b = Math.round(20);
+        g = 240;
+        b = 135;
+      } else if (heat > 0.5) {
+        r = 248;
+        g = 112;
+        b = 26;
+      } else if (heat > 0.32) {
+        r = 165;
+        g = 34;
+        b = 18;
+      } else if (heat > 0.2) {
+        r = 72;
+        g = 20;
+        b = 20;
       }
       const idx = (y * size + x) * 4;
       img.data[idx] = r;
@@ -292,6 +328,8 @@ function buildMoltenLavaMaterial(): {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
@@ -302,9 +340,9 @@ function buildMoltenLavaMaterial(): {
     map: tex,
     emissive: new THREE.Color(0xff5a18),
     emissiveMap: tex,
-    emissiveIntensity: 2.1,
+    emissiveIntensity: 2.25,
     normalMap: normalTex,
-    normalScale: new THREE.Vector2(0.5, 0.5),
+    normalScale: new THREE.Vector2(0.45, 0.45),
     roughness: 0.42,
     metalness: 0.08,
     vertexColors: true,

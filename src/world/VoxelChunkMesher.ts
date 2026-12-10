@@ -73,6 +73,117 @@ function pushQuad(
   }
 }
 
+function tileHash(gx: number, gz: number, salt = 0): number {
+  let h = Math.imul(gx * 374761393 + gz * 668265263 + salt * 1442695041, 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * Emits a 5-sided 3D sub-voxel stone block (top + 4 sides, omitting hidden bottom)
+ * directly into a chunk's QuadBuilder with seamless world-space UVs and AO shading.
+ */
+function pushReliefBox(
+  b: QuadBuilder,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  uvScale: number,
+  topShade: number,
+  sideBaseShade: number
+): void {
+  const sTop = topShade;
+  const sSideTop = topShade * 0.94;
+  // Top (+Y)
+  pushQuad(
+    b,
+    [x0, y1, z1],
+    [x1, y1, z1],
+    [x1, y1, z0],
+    [x0, y1, z0],
+    [0, 1, 0],
+    [x0 * uvScale, z1 * uvScale],
+    [x1 * uvScale, z1 * uvScale],
+    [x1 * uvScale, z0 * uvScale],
+    [x0 * uvScale, z0 * uvScale],
+    sTop,
+    sTop,
+    sTop,
+    sTop
+  );
+  // South (+Z)
+  pushQuad(
+    b,
+    [x0, y0, z1],
+    [x1, y0, z1],
+    [x1, y1, z1],
+    [x0, y1, z1],
+    [0, 0, 1],
+    [x0 * uvScale, y0 * uvScale],
+    [x1 * uvScale, y0 * uvScale],
+    [x1 * uvScale, y1 * uvScale],
+    [x0 * uvScale, y1 * uvScale],
+    sideBaseShade,
+    sideBaseShade,
+    sSideTop,
+    sSideTop
+  );
+  // East (+X)
+  pushQuad(
+    b,
+    [x1, y0, z1],
+    [x1, y0, z0],
+    [x1, y1, z0],
+    [x1, y1, z1],
+    [1, 0, 0],
+    [z1 * uvScale, y0 * uvScale],
+    [z0 * uvScale, y0 * uvScale],
+    [z0 * uvScale, y1 * uvScale],
+    [z1 * uvScale, y1 * uvScale],
+    sideBaseShade * 0.94,
+    sideBaseShade * 0.94,
+    sSideTop * 0.94,
+    sSideTop * 0.94
+  );
+  // North (-Z)
+  pushQuad(
+    b,
+    [x1, y0, z0],
+    [x0, y0, z0],
+    [x0, y1, z0],
+    [x1, y1, z0],
+    [0, 0, -1],
+    [x1 * uvScale, y0 * uvScale],
+    [x0 * uvScale, y0 * uvScale],
+    [x0 * uvScale, y1 * uvScale],
+    [x1 * uvScale, y1 * uvScale],
+    sideBaseShade * 0.85,
+    sideBaseShade * 0.85,
+    sSideTop * 0.85,
+    sSideTop * 0.85
+  );
+  // West (-X)
+  pushQuad(
+    b,
+    [x0, y0, z0],
+    [x0, y0, z1],
+    [x0, y1, z1],
+    [x0, y1, z0],
+    [-1, 0, 0],
+    [z0 * uvScale, y0 * uvScale],
+    [z1 * uvScale, y0 * uvScale],
+    [z1 * uvScale, y1 * uvScale],
+    [z0 * uvScale, y1 * uvScale],
+    sideBaseShade * 0.85,
+    sideBaseShade * 0.85,
+    sSideTop * 0.85,
+    sSideTop * 0.85
+  );
+}
+
 function finalizeGeometry(b: QuadBuilder): THREE.BufferGeometry | null {
   if (b.indices.length === 0) return null;
   const geo = new THREE.BufferGeometry();
@@ -255,14 +366,72 @@ export function buildChunkedDungeonMeshes(
               aoNW
             );
           }
+        }
+      }
 
-          // Recessed stone curb sides wherever Floor overhangs Hazard or Void
+      // 1B. 3D SUB-VOXEL RELIEF PASS (Raised floor flagstones, micro-rubble chips, stepped cliff edges & sunken stones!)
+      for (let gz = startZ; gz < endZ; gz++) {
+        for (let gx = startX; gx < endX; gx++) {
+          if (getTile(gx, gz) !== TileType.Floor) continue;
           const x0 = gx * ts;
           const x1 = (gx + 1) * ts;
           const z0 = gz * ts;
           const z1 = (gz + 1) * ts;
-          const drop = -0.68;
-          if (getTile(gx, gz + 1) === TileType.Hazard || getTile(gx, gz + 1) === TileType.Void) {
+          const r1 = tileHash(gx, gz, 1);
+          const r2 = tileHash(gx, gz, 2);
+          const r3 = tileHash(gx, gz, 3);
+          const shade = macroShade(x0 + 1, z0 + 1);
+
+          // A. Raised 3D flagstones & scattered micro-voxel stone chips (breaks flat ground plane!)
+          if (!dungeon.isCamp && r1 < 0.24) {
+            const padX = 0.22 + r2 * 0.45;
+            const padZ = 0.22 + r3 * 0.45;
+            const sw = 0.65 + (1 - r2) * 0.65;
+            const sd = 0.65 + (1 - r3) * 0.65;
+            const sh = 0.045 + r1 * 0.16;
+            pushReliefBox(
+              floorB,
+              x0 + padX,
+              0,
+              z0 + padZ,
+              Math.min(x1 - 0.12, x0 + padX + sw),
+              sh,
+              Math.min(z1 - 0.12, z0 + padZ + sd),
+              floorUvScale,
+              shade * 1.04,
+              shade * 0.56
+            );
+          } else if (r1 > 0.78 && hasAdjacentWall(gx, gz)) {
+            // Micro-voxel stone rubble chips hugging wall bases (like the zoomed reference!)
+            const cx = x0 + 0.35 + r2 * 1.1;
+            const cz = z0 + 0.35 + r3 * 1.1;
+            const cw = 0.2 + r2 * 0.22;
+            const ch = 0.1 + r3 * 0.16;
+            pushReliefBox(floorB, cx, 0, cz, cx + cw, ch, cz + cw * 0.9, floorUvScale, shade * 0.96, shade * 0.48);
+            if (r2 > 0.45) {
+              pushReliefBox(
+                floorB,
+                cx + cw + 0.12,
+                0,
+                cz - 0.18,
+                cx + cw + 0.3,
+                ch * 0.75,
+                cz,
+                floorUvScale,
+                shade * 0.9,
+                shade * 0.46
+              );
+            }
+          }
+
+          // B. Chiseled Stepped Cliff Edges + Half-Submerged Stones wherever Floor meets Hazard/Void!
+          const drop = -0.78;
+          const southHaz = getTile(gx, gz + 1) === TileType.Hazard || getTile(gx, gz + 1) === TileType.Void;
+          const eastHaz = getTile(gx + 1, gz) === TileType.Hazard || getTile(gx + 1, gz) === TileType.Void;
+          const northHaz = getTile(gx, gz - 1) === TileType.Hazard;
+          const westHaz = getTile(gx - 1, gz) === TileType.Hazard;
+
+          if (southHaz) {
             pushQuad(
               wallSideB,
               [x0, drop, z1],
@@ -274,13 +443,23 @@ export function buildChunkedDungeonMeshes(
               [x1 * wallUvH, drop * wallUvV],
               [x1 * wallUvH, 0],
               [x0 * wallUvH, 0],
-              0.42,
-              0.42,
+              0.38,
+              0.38,
               0.88,
               0.88
             );
+            // Stepped sub-voxel rock ledge overhanging south cliff!
+            const lx0 = x0 + r2 * 0.55;
+            const lx1 = Math.min(x1 - 0.08, lx0 + 0.72 + r3 * 0.65);
+            pushReliefBox(wallCapB, lx0, -0.52, z1, lx1, -0.14 - r1 * 0.12, z1 + 0.38, wallUvH, shade * 0.88, 0.4);
+            // Half-submerged broken stone sticking out of water/lava!
+            if (getTile(gx, gz + 1) === TileType.Hazard && r1 < 0.42) {
+              const sx = x0 + 0.35 + r3 * 0.9;
+              const sz = z1 + 0.55 + r2 * 0.65;
+              pushReliefBox(wallCapB, sx, -0.58, sz, sx + 0.52, -0.22 + r3 * 0.12, sz + 0.46, wallUvH, shade * 0.78, 0.35);
+            }
           }
-          if (getTile(gx + 1, gz) === TileType.Hazard || getTile(gx + 1, gz) === TileType.Void) {
+          if (eastHaz) {
             pushQuad(
               wallSideB,
               [x1, drop, z1],
@@ -292,16 +471,31 @@ export function buildChunkedDungeonMeshes(
               [z0 * wallUvH, drop * wallUvV],
               [z0 * wallUvH, 0],
               [z1 * wallUvH, 0],
-              0.42,
-              0.42,
+              0.38,
+              0.38,
               0.88,
               0.88
             );
+            // Stepped sub-voxel rock ledge overhanging east cliff!
+            const lz0 = z0 + r3 * 0.55;
+            const lz1 = Math.min(z1 - 0.08, lz0 + 0.72 + r2 * 0.65);
+            pushReliefBox(wallCapB, x1, -0.52, lz0, x1 + 0.38, -0.14 - r1 * 0.12, lz1, wallUvH, shade * 0.86, 0.4);
+            if (getTile(gx + 1, gz) === TileType.Hazard && r2 < 0.42) {
+              const sx = x1 + 0.55 + r1 * 0.65;
+              const sz = z0 + 0.35 + r3 * 0.9;
+              pushReliefBox(wallCapB, sx, -0.58, sz, sx + 0.48, -0.22 + r2 * 0.12, sz + 0.5, wallUvH, shade * 0.78, 0.35);
+            }
+          }
+          if (northHaz && r3 < 0.45) {
+            pushReliefBox(wallCapB, x0 + 0.3, -0.52, z0 - 0.36, x1 - 0.35, -0.16, z0, wallUvH, shade * 0.8, 0.36);
+          }
+          if (westHaz && r2 < 0.45) {
+            pushReliefBox(wallCapB, x0 - 0.36, -0.52, z0 + 0.3, x0, -0.16, z1 - 0.35, wallUvH, shade * 0.8, 0.36);
           }
         }
       }
 
-      // 2. HAZARD PASS (Greedy-merged dark reflective water / swamp mire / incandescent magma!)
+      // 2. HAZARD PASS (Greedy-merged dark reflective water / swamp mire / stepped voxel magma!)
       for (let gz = startZ; gz < endZ; gz++) {
         for (let gx = startX; gx < endX; gx++) {
           if (getTile(gx, gz) !== TileType.Hazard) continue;
@@ -360,7 +554,7 @@ export function buildChunkedDungeonMeshes(
         }
       }
 
-      // 3. WALL PASS (Face-culled stepped masonry walls with seamless world UVs + base Vertex AO!)
+      // 3. WALL PASS (Face-culled stepped masonry walls + Chiseled Sub-Voxel Ruined Crowns!)
       for (let gz = startZ; gz < endZ; gz++) {
         for (let gx = startX; gx < endX; gx++) {
           if (getTile(gx, gz) !== TileType.Wall) continue;
@@ -369,6 +563,9 @@ export function buildChunkedDungeonMeshes(
           const z0 = gz * ts;
           const z1 = (gz + 1) * ts;
           const h = wallHeightAt(gx, gz);
+          const wr1 = tileHash(gx, gz, 11);
+          const wr2 = tileHash(gx, gz, 12);
+          const wShade = macroShade(x0 + 1, z0 + 1);
 
           // Top cap face
           pushQuad(
@@ -387,6 +584,45 @@ export function buildChunkedDungeonMeshes(
             macroShade(x1, z0),
             macroShade(x0, z0)
           );
+
+          // Chiseled sub-voxel ruined battlements / stepped capstones on wall tops!
+          if (wr1 < 0.58) {
+            const cw = 0.65 + wr2 * 0.72;
+            const cd = 0.65 + wr1 * 0.7;
+            const ch = 0.24 + wr2 * 0.28;
+            const ox = wr2 > 0.5 ? x0 + 0.08 : x1 - cw - 0.08;
+            const oz = wr1 > 0.28 ? z0 + 0.08 : z1 - cd - 0.08;
+            pushReliefBox(wallCapB, ox, h, oz, ox + cw, h + ch, oz + cd, wallUvH, wShade * 1.05, wShade * 0.68);
+          }
+          // Protruding carved stone buttress rib on exposed south/east walls
+          if (wr2 > 0.76 && !isWall(gx, gz + 1)) {
+            pushReliefBox(
+              wallSideB,
+              x0 + 0.62,
+              0,
+              z1,
+              x1 - 0.62,
+              h * 0.86,
+              z1 + 0.22,
+              wallUvH,
+              wShade * 0.95,
+              wShade * 0.48
+            );
+          }
+          if (wr1 > 0.78 && !isWall(gx + 1, gz)) {
+            pushReliefBox(
+              wallSideB,
+              x1,
+              0,
+              z0 + 0.62,
+              x1 + 0.22,
+              h * 0.86,
+              z1 - 0.62,
+              wallUvH,
+              wShade * 0.92,
+              wShade * 0.46
+            );
+          }
 
           // South face (+Z)
           const sH = isWall(gx, gz + 1) ? wallHeightAt(gx, gz + 1) : 0;

@@ -710,18 +710,191 @@ export function createBarrelClusterMesh(): THREE.Group {
   return g;
 }
 
-/** Carved Abyssal Obsidian Monolith using Poly Haven dark rock & glowing runes */
+/** Carved Abyssal Obsidian Monolith with chipped sub-voxel crown, glowing runes & base crystal shards */
 export function createObsidianMonolithMesh(): THREE.Group {
   const g = new THREE.Group();
   const pm = getSharedPropMaterials();
-  addTexturedBox(g, 1.35, 0.4, 1.35, 0, 0.2, 0, pm.darkStone);
-  addTexturedBox(g, 0.96, 3.1, 0.96, 0, 1.9, 0, pm.darkStone);
-  addTexturedBox(g, 1.12, 0.25, 1.12, 0, 3.45, 0, pm.darkStone);
+  // Stepped wide plinth
+  addTexturedBox(g, 1.62, 0.34, 1.62, 0, 0.17, 0, pm.darkStone);
+  addTexturedBox(g, 1.32, 0.3, 1.32, 0, 0.48, 0, pm.darkStone);
+  // Central basalt column
+  addTexturedBox(g, 0.98, 2.75, 0.98, 0, 1.98, 0, pm.darkStone);
+  // Chipped asymmetric sub-voxel crown (missing corner notches like zoomed reference!)
+  addTexturedBox(g, 0.72, 0.36, 0.98, -0.13, 3.48, 0, pm.darkStone);
+  addTexturedBox(g, 0.42, 0.24, 0.62, 0.26, 3.42, -0.18, pm.darkStone);
+  addTexturedBox(g, 0.24, 0.22, 0.24, -0.34, 3.74, 0.28, pm.darkStone);
   // Glowing vertical rune glyphs on all sides
-  addVoxelBox(g, 0.18, 1.7, 1.02, 0, 1.95, 0, 0xf43f5e, 0xf43f5e, 1.9);
-  addVoxelBox(g, 1.02, 0.18, 0.18, 0, 2.35, 0, 0xd946ef, 0xd946ef, 1.9);
-  addVoxelBox(g, 1.02, 0.18, 0.18, 0, 1.55, 0, 0xf97316, 0xf97316, 1.9);
+  addVoxelBox(g, 0.16, 1.6, 1.03, 0, 1.95, 0, 0xf43f5e, 0xf43f5e, 2.0);
+  addVoxelBox(g, 1.03, 0.16, 0.16, 0, 2.35, 0, 0xd946ef, 0xd946ef, 2.0);
+  addVoxelBox(g, 1.03, 0.16, 0.16, 0, 1.55, 0, 0xf97316, 0xf97316, 2.0);
+  // Tiny glowing red crystal nubs at base
+  addVoxelBox(g, 0.2, 0.38, 0.2, -0.92, 0.19, 0.42, 0xf43f5e, 0xe11d48, 2.2, 0.18, 0.2);
+  addVoxelBox(g, 0.14, 0.24, 0.14, -0.74, 0.12, 0.68, 0xfb7185, 0xf43f5e, 2.2, 0.18, 0.2);
   return g;
 }
+
+/** Chiseled ruined dungeon pillar with chipped sub-voxel corners & fallen base rubble */
+export function createChiseledPillarMesh(isMossy: boolean, isAbyss: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
+  const mainMat = isMossy ? pm.mossyStone : isAbyss ? pm.darkStone : pm.carvedStone;
+  // Stepped wide stone plinth
+  addTexturedBox(g, 1.66, 0.34, 1.66, 0, 0.17, 0, pm.darkStone);
+  addTexturedBox(g, 1.38, 0.28, 1.38, 0, 0.48, 0, mainMat);
+  // Carved column shaft with recessed relief bands
+  addTexturedBox(g, 1.12, 2.35, 1.12, 0, 1.78, 0, mainMat);
+  addTexturedBox(g, 1.24, 0.22, 1.24, 0, 1.12, 0, pm.darkStone);
+  addTexturedBox(g, 1.24, 0.22, 1.24, 0, 2.52, 0, pm.darkStone);
+  // Chipped eroded voxel capital (asymmetric sub-voxels missing corner chunks!)
+  addTexturedBox(g, 1.38, 0.26, 1.1, 0, 3.08, -0.14, mainMat);
+  addTexturedBox(g, 0.96, 0.26, 0.34, -0.2, 3.08, 0.52, mainMat);
+  addTexturedBox(g, 0.54, 0.22, 0.54, -0.34, 3.3, -0.3, pm.darkStone);
+  addTexturedBox(g, 0.38, 0.18, 0.42, 0.36, 3.28, -0.22, mainMat);
+  // Small fallen masonry chunks around base
+  addTexturedBox(g, 0.34, 0.18, 0.32, 0.92, 0.09, 0.56, mainMat);
+  addTexturedBox(g, 0.24, 0.14, 0.26, -0.88, 0.07, 0.72, pm.darkStone);
+  // Warm amber rune sconce
+  addVoxelBox(g, 0.22, 0.28, 1.18, 0, 1.85, 0, 0xf59e0b, 0xd97706, 1.45);
+  return g;
+}
+
+/** Sculpted Gothic Crypt Sarcophagus with stepped plinth, beveled lid & carved cross */
+export function createSarcophagusMesh(isMossy: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
+  const mainMat = isMossy ? pm.mossyStone : pm.carvedStone;
+  // Stepped base plinth
+  addTexturedBox(g, 1.54, 0.22, 2.38, 0, 0.11, 0, pm.darkStone);
+  // Main stone coffin body
+  addTexturedBox(g, 1.26, 0.68, 2.08, 0, 0.54, 0, mainMat);
+  // Beveled overhanging stone lid (slightly ajar/chipped feel)
+  addTexturedBox(g, 1.42, 0.2, 2.24, 0, 0.96, 0, pm.carvedStone);
+  addTexturedBox(g, 1.08, 0.12, 1.88, 0, 1.1, 0, mainMat);
+  // Carved gothic relief cross on top
+  addTexturedBox(g, 0.18, 0.1, 1.15, 0, 1.2, 0.05, pm.darkStone);
+  addTexturedBox(g, 0.68, 0.1, 0.18, 0, 1.2, -0.22, pm.darkStone);
+  // Broken rubble chip beside base
+  addTexturedBox(g, 0.3, 0.14, 0.28, 0.88, 0.07, 0.65, mainMat);
+  return g;
+}
+
+const CRYSTAL_SHAFT_GEO = new THREE.CylinderGeometry(0.18, 0.34, 1.0, 6);
+const CRYSTAL_TIP_GEO = new THREE.ConeGeometry(0.18, 0.42, 6);
+const CRYSTAL_BASE_GEO = new THREE.OctahedronGeometry(0.24, 0);
+
+/** Dramatic faceted crimson/magenta Abyssal Crystal Spire Cluster (inspired by e170c0e0!) */
+export function createAbyssalCrystalClusterMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
+
+  // Jagged dark obsidian rock outcrop base
+  addTexturedBox(g, 1.55, 0.32, 1.45, 0, 0.16, 0, pm.darkStone);
+  addTexturedBox(g, 1.05, 0.26, 1.05, 0.12, 0.38, -0.08, pm.darkStone);
+
+  const makeSpire = (
+    x: number,
+    z: number,
+    scaleR: number,
+    height: number,
+    rotX: number,
+    rotZ: number,
+    colorHex: number,
+    emissiveHex: number
+  ) => {
+    const mat = getVoxelMaterial(colorHex, emissiveHex, 1.75, 0.14, 0.22);
+    const spire = new THREE.Group();
+    spire.position.set(x, 0.24, z);
+    spire.rotation.set(rotX, Math.random() * Math.PI, rotZ);
+
+    const shaft = new THREE.Mesh(CRYSTAL_SHAFT_GEO, mat);
+    shaft.scale.set(scaleR, height, scaleR);
+    shaft.position.y = height * 0.5;
+    shaft.castShadow = true;
+    spire.add(shaft);
+
+    const tip = new THREE.Mesh(CRYSTAL_TIP_GEO, mat);
+    tip.scale.set(scaleR, scaleR * 1.35, scaleR);
+    tip.position.y = height + scaleR * 0.28;
+    tip.castShadow = true;
+    spire.add(tip);
+
+    g.add(spire);
+  };
+
+  makeSpire(0, 0, 1.05, 2.35, 0.06, -0.08, 0xfb7185, 0xe11d48);
+  makeSpire(-0.52, 0.22, 0.8, 1.75, 0.22, 0.32, 0xf43f5e, 0xbe123c);
+  makeSpire(0.56, -0.18, 0.72, 1.55, -0.18, -0.34, 0xe879f9, 0xc026d3);
+  makeSpire(0.28, 0.48, 0.56, 1.15, 0.36, -0.18, 0xfda4af, 0xf43f5e);
+  makeSpire(-0.36, -0.46, 0.52, 1.05, -0.3, 0.24, 0xd946ef, 0xa21caf);
+
+  // Tiny faceted glowing micro-crystals scattered around the base
+  const shardMat = getVoxelMaterial(0xfda4af, 0xf43f5e, 2.2, 0.14, 0.2);
+  const shards: Array<[number, number, number]> = [
+    [-0.85, 0.52, 0.85],
+    [0.78, 0.62, 0.68],
+    [-0.2, 0.88, 0.6],
+  ];
+  for (const [sx, sz, sc] of shards) {
+    const m = new THREE.Mesh(CRYSTAL_BASE_GEO, shardMat);
+    m.position.set(sx, 0.18 * sc, sz);
+    m.scale.setScalar(sc);
+    g.add(m);
+  }
+  return g;
+}
+
+/** Weathered Wetlands Wooden Shack with corner timbers & stepped mossy roof (inspired by bc267406!) */
+export function createWetlandsHutMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
+  // Stone foundation pad
+  addTexturedBox(g, 2.75, 0.24, 2.45, 0, 0.12, 0, pm.mossyStone);
+  // Plank cabin walls
+  addTexturedBox(g, 2.5, 1.7, 2.2, 0, 1.05, 0, pm.woodPlank);
+  // Corner timber posts
+  const corners: Array<[number, number]> = [
+    [-1.25, -1.1],
+    [1.25, -1.1],
+    [-1.25, 1.1],
+    [1.25, 1.1],
+  ];
+  for (const [cx, cz] of corners) {
+    addTexturedBox(g, 0.24, 1.92, 0.24, cx, 1.08, cz, pm.darkWood);
+  }
+  // Recessed dark doorway + timber lintel
+  addVoxelBox(g, 0.82, 1.28, 0.18, 0, 0.82, 1.12, 0x0c0907);
+  addTexturedBox(g, 1.08, 0.18, 0.26, 0, 1.5, 1.14, pm.darkWood);
+  // Stepped shingled roof with weathered gap / rafters
+  addTexturedBox(g, 2.95, 0.36, 2.65, 0, 2.04, 0, pm.darkWood);
+  addTexturedBox(g, 2.35, 0.36, 2.2, 0, 2.38, 0, pm.mossyStone);
+  addTexturedBox(g, 1.65, 0.34, 1.75, -0.15, 2.72, 0, pm.darkWood);
+  addTexturedBox(g, 0.85, 0.26, 1.35, -0.1, 2.98, 0, pm.darkWood);
+  return g;
+}
+
+/** Gnarled crooked dead Swamp Tree with root buttresses & hanging moss (inspired by bc267406!) */
+export function createGnarledTreeMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const pm = getSharedPropMaterials();
+  // Flaring root buttresses
+  addTexturedBox(g, 1.25, 0.32, 0.42, 0, 0.16, 0, pm.darkWood);
+  addTexturedBox(g, 0.42, 0.32, 1.25, 0, 0.16, 0, pm.darkWood);
+  // Crooked stepped trunk
+  addTexturedBox(g, 0.62, 1.25, 0.62, 0, 0.78, 0, pm.darkWood);
+  addTexturedBox(g, 0.5, 1.15, 0.5, 0.12, 1.85, -0.08, pm.darkWood);
+  addTexturedBox(g, 0.36, 0.9, 0.36, -0.04, 2.75, 0.04, pm.darkWood);
+  // Jagged gnarled branches
+  addTexturedBox(g, 1.45, 0.24, 0.24, 0.72, 2.25, 0, pm.darkWood);
+  addTexturedBox(g, 0.22, 0.85, 0.22, 1.32, 2.62, 0, pm.darkWood);
+  addTexturedBox(g, 0.24, 0.24, 1.35, -0.15, 2.45, 0.62, pm.darkWood);
+  addTexturedBox(g, 0.2, 0.72, 0.2, -0.15, 2.82, 1.18, pm.darkWood);
+  addTexturedBox(g, 1.1, 0.2, 0.2, -0.58, 2.85, -0.22, pm.darkWood);
+  // Hanging swamp moss tendrils
+  addVoxelBox(g, 0.14, 0.65, 0.14, 1.05, 1.85, 0.05, 0x3b4d2b);
+  addVoxelBox(g, 0.14, 0.55, 0.14, -0.15, 2.05, 0.92, 0x344626);
+  addVoxelBox(g, 0.12, 0.5, 0.12, -0.82, 2.52, -0.22, 0x3b4d2b);
+  return g;
+}
+
 
 
