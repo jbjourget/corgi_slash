@@ -677,9 +677,9 @@ export function createCampfireMesh(): THREE.Group {
   }
   addTexturedBox(g, 1.1, 0.22, 0.24, 0, 0.16, 0, pm.darkWood);
   addTexturedBox(g, 0.24, 0.22, 1.1, 0, 0.2, 0, pm.darkWood);
-  const f1 = addVoxelBox(g, 0.48, 0.72, 0.48, 0, 0.56, 0, 0xf97316, 0xf97316, 2.2);
+  const f1 = addVoxelBox(g, 0.44, 0.64, 0.44, 0, 0.52, 0, 0xea580c, 0xea580c, 1.3);
   f1.name = 'campfire_flame';
-  addVoxelBox(g, 0.28, 0.92, 0.28, 0, 0.72, 0, 0xfef08a, 0xfacc15, 2.5);
+  addVoxelBox(g, 0.24, 0.82, 0.24, 0, 0.66, 0, 0xffb347, 0xf59e0b, 1.55);
   return g;
 }
 

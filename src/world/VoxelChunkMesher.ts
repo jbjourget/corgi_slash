@@ -52,7 +52,8 @@ function pushQuad(
   c0: number,
   c1: number,
   c2: number,
-  c3: number
+  c3: number,
+  tintBottom?: [number, number, number]
 ): void {
   const base = b.positions.length / 3;
   b.positions.push(...v0, ...v1, ...v2, ...v3);
@@ -60,9 +61,17 @@ function pushQuad(
   b.uvs.push(...uv0, ...uv1, ...uv2, ...uv3);
 
   const shades = [c0, c1, c2, c3];
-  for (const s of shades) {
-    const clamped = Math.max(0.24, Math.min(1.16, s));
-    b.colors.push(clamped, clamped, clamped);
+  for (let i = 0; i < 4; i++) {
+    const s = Math.max(0.24, Math.min(1.18, shades[i]));
+    if (tintBottom && i < 2) {
+      b.colors.push(
+        Math.min(1.65, s * tintBottom[0]),
+        Math.min(1.4, s * tintBottom[1]),
+        Math.min(1.4, s * tintBottom[2])
+      );
+    } else {
+      b.colors.push(s, s, s);
+    }
   }
 
   // Flip quad diagonal based on brightness values (standard smooth voxel AO rule)
@@ -217,18 +226,27 @@ export function buildChunkedDungeonMeshes(
   chunkTiles = 16
 ): {
   chunks: TerrainChunk[];
+  hazardMaterial: THREE.MeshStandardMaterial;
   hazardTexture: THREE.Texture;
   hazardNormalTexture: THREE.Texture | null;
 } {
   const gs = dungeon.gridSize;
   const ts = dungeon.tileSize;
-  const mats = getBiomeMaterials(dungeon.act.biome);
+  const biome = dungeon.act.biome;
+  const isAbyss = biome === 'abyss';
+  const mats = getBiomeMaterials(biome);
 
-  // World-space UV scales tuned for Poly Haven 512x512 seamless PBR photos (eliminates grid tiling!)
-  const floorUvScale = dungeon.act.biome === 'wetlands' ? 0.14 : dungeon.act.biome === 'abyss' ? 0.15 : 0.19;
-  const wallUvH = 0.22;
-  const wallUvV = 0.26;
-  const hazardUvScale = 0.14;
+  // World-space UV scales tuned for 64x64 stylized voxel flagstones & 32x32 voxel water/lava
+  const floorUvScale = biome === 'wetlands' ? 0.22 : 0.25;
+  const wallUvH = 0.25;
+  const wallUvV = 0.25;
+  const hazardUvScale = isAbyss ? 0.22 : 0.28;
+
+  const cliffBottomTint: [number, number, number] = isAbyss
+    ? [1.85, 0.78, 0.36] // molten orange-red lava bounce lighting cliff bases (Target 3!)
+    : biome === 'wetlands'
+      ? [0.68, 0.8, 0.68] // damp mossy waterline
+      : [0.68, 0.78, 0.86]; // wet crypt slate waterline
 
   const getTile = (gx: number, gz: number): TileType => {
     if (gx < 0 || gz < 0 || gx >= gs || gz >= gs) return TileType.Void;
@@ -432,6 +450,7 @@ export function buildChunkedDungeonMeshes(
           const westHaz = getTile(gx - 1, gz) === TileType.Hazard;
 
           if (southHaz) {
+            const isLavaEdge = isAbyss && getTile(gx, gz + 1) === TileType.Hazard;
             pushQuad(
               wallSideB,
               [x0, drop, z1],
@@ -443,10 +462,11 @@ export function buildChunkedDungeonMeshes(
               [x1 * wallUvH, drop * wallUvV],
               [x1 * wallUvH, 0],
               [x0 * wallUvH, 0],
-              0.38,
-              0.38,
-              0.88,
-              0.88
+              isLavaEdge ? 0.82 : 0.42,
+              isLavaEdge ? 0.82 : 0.42,
+              0.92,
+              0.92,
+              isLavaEdge || getTile(gx, gz + 1) === TileType.Hazard ? cliffBottomTint : undefined
             );
             // Stepped sub-voxel rock ledge overhanging south cliff!
             const lx0 = x0 + r2 * 0.55;
@@ -460,6 +480,7 @@ export function buildChunkedDungeonMeshes(
             }
           }
           if (eastHaz) {
+            const isLavaEdge = isAbyss && getTile(gx + 1, gz) === TileType.Hazard;
             pushQuad(
               wallSideB,
               [x1, drop, z1],
@@ -471,10 +492,11 @@ export function buildChunkedDungeonMeshes(
               [z0 * wallUvH, drop * wallUvV],
               [z0 * wallUvH, 0],
               [z1 * wallUvH, 0],
-              0.38,
-              0.38,
-              0.88,
-              0.88
+              isLavaEdge ? 0.82 : 0.42,
+              isLavaEdge ? 0.82 : 0.42,
+              0.92,
+              0.92,
+              isLavaEdge || getTile(gx + 1, gz) === TileType.Hazard ? cliffBottomTint : undefined
             );
             // Stepped sub-voxel rock ledge overhanging east cliff!
             const lz0 = z0 + r3 * 0.55;
@@ -627,7 +649,8 @@ export function buildChunkedDungeonMeshes(
           // South face (+Z)
           const sH = isWall(gx, gz + 1) ? wallHeightAt(gx, gz + 1) : 0;
           if (sH < h) {
-            const baseAo = sH === 0 ? 0.44 : 0.72;
+            const sIsLava = isAbyss && getTile(gx, gz + 1) === TileType.Hazard;
+            const baseAo = sIsLava ? 0.85 : sH === 0 ? 0.48 : 0.74;
             pushQuad(
               wallSideB,
               [x0, sH, z1],
@@ -642,14 +665,16 @@ export function buildChunkedDungeonMeshes(
               baseAo * macroShade(x0, z1),
               baseAo * macroShade(x1, z1),
               1.02 * macroShade(x1, z1),
-              1.02 * macroShade(x0, z1)
+              1.02 * macroShade(x0, z1),
+              sIsLava ? cliffBottomTint : undefined
             );
           }
 
           // East face (+X)
           const eH = isWall(gx + 1, gz) ? wallHeightAt(gx + 1, gz) : 0;
           if (eH < h) {
-            const baseAo = eH === 0 ? 0.42 : 0.7;
+            const eIsLava = isAbyss && getTile(gx + 1, gz) === TileType.Hazard;
+            const baseAo = eIsLava ? 0.85 : eH === 0 ? 0.46 : 0.72;
             pushQuad(
               wallSideB,
               [x1, eH, z1],
@@ -664,7 +689,8 @@ export function buildChunkedDungeonMeshes(
               baseAo * macroShade(x1, z1),
               baseAo * macroShade(x1, z0),
               0.96 * macroShade(x1, z0),
-              0.96 * macroShade(x1, z1)
+              0.96 * macroShade(x1, z1),
+              eIsLava ? cliffBottomTint : undefined
             );
           }
 
@@ -751,5 +777,10 @@ export function buildChunkedDungeonMeshes(
     }
   }
 
-  return { chunks, hazardTexture: mats.hazardTexture, hazardNormalTexture: mats.hazardNormalTexture };
+  return {
+    chunks,
+    hazardMaterial: mats.hazard,
+    hazardTexture: mats.hazardTexture,
+    hazardNormalTexture: mats.hazardNormalTexture,
+  };
 }

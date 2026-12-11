@@ -399,7 +399,7 @@ const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const prototypePromises = new Map<string, Promise<GlbPrototype | null>>();
 
-function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
+function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec, key?: ModelKey): THREE.Group {
   const wrapper = new THREE.Group();
   wrapper.add(raw);
 
@@ -447,10 +447,23 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
           (m.name.includes('VoxelGlow') ||
             (m.emissiveIntensity > 1.2 && m.emissive.r > 0.85 && m.emissive.g > 0.85 && m.emissive.b > 0.85));
         if (isWhiteVertexGlow) {
+          // Abyssal crystals should read as shaded, faceted dark-ruby/crimson spires with inner glow
+          // rather than unlit flat neon-pink blobs!
+          if (key === 'crystal_abyss') {
+            return new THREE.MeshStandardMaterial({
+              name: m.name,
+              vertexColors: true,
+              flatShading: true,
+              roughness: 0.24,
+              metalness: 0.12,
+              emissive: new THREE.Color(0x9a1034),
+              emissiveIntensity: 0.56,
+            });
+          }
           return new THREE.MeshBasicMaterial({
             name: m.name,
             vertexColors: true,
-            color: new THREE.Color(1.22, 1.22, 1.22),
+            color: new THREE.Color(1.12, 1.12, 1.12),
           });
         }
 
@@ -509,7 +522,7 @@ export function loadGlbPrototype(
     gltfLoader.load(
       url,
       (gltf) => {
-        const normalized = normalizePrototype(gltf.scene, effectiveSpec);
+        const normalized = normalizePrototype(gltf.scene, effectiveSpec, key);
         resolve({
           scene: normalized,
           animations: gltf.animations ?? [],

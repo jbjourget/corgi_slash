@@ -113,6 +113,7 @@ export class DungeonRenderer {
   private vfxGroup = new THREE.Group();
 
   private terrainChunks: TerrainChunk[] = [];
+  private hazardMaterial: THREE.MeshStandardMaterial | null = null;
   private hazardTexture: THREE.Texture | null = null;
   private hazardNormalTexture: THREE.Texture | null = null;
   private activeBiome: BiomeId = 'crypt';
@@ -159,7 +160,7 @@ export class DungeonRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.42;
+    this.renderer.toneMappingExposure = 1.24;
 
     // Max anisotropic filtering keeps Poly Haven PBR stone & normal maps razor-sharp at isometric angles
     setTextureAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
@@ -195,11 +196,11 @@ export class DungeonRenderer {
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    this.playerLight = new THREE.PointLight(0xffb85c, 4.6, 24, 1.25);
+    this.playerLight = new THREE.PointLight(0xffb85c, 3.6, 18, 1.35);
     this.scene.add(this.playerLight);
 
     for (let i = 0; i < 6; i++) {
-      const tl = new THREE.PointLight(0xff9436, 4.2, 16, 1.35);
+      const tl = new THREE.PointLight(0xff9436, 4.4, 17, 1.3);
       tl.position.set(0, -100, 0);
       this.scene.add(tl);
       this.torchLights.push(tl);
@@ -240,14 +241,14 @@ export class DungeonRenderer {
     this.scene.add(this.entityGroup);
     this.scene.add(this.vfxGroup);
 
-    // Selective AAA Post-Processing Bloom Pipeline
+    // Selective Dark-Fantasy Bloom Pipeline (rich warm glow without blinding white blowout)
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.42, // warm glow on torches, spells, lava & loot beams
-      0.48,
-      0.9 // high threshold so ONLY emissive elements bloom!
+      0.3,
+      0.42,
+      0.95
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -397,6 +398,7 @@ export class DungeonRenderer {
       });
     }
     this.terrainChunks = [];
+    this.hazardMaterial = null;
     this.hazardTexture = null;
     this.hazardNormalTexture = null;
 
@@ -412,9 +414,10 @@ export class DungeonRenderer {
     this.activeBiome = biome;
     this.configureBiomeLighting(biome, dungeon.act.isHideout ?? false);
 
-    // 1. Chunked 16x16 Greedy Mesher + Poly Haven HD PBR Textures + Baked Per-Vertex Ambient Occlusion
+    // 1. Chunked 16x16 Greedy Mesher + Stylized Dark-Fantasy Voxel Textures + Baked AO & Lava Bounce
     const built = buildChunkedDungeonMeshes(dungeon, 16);
     this.terrainChunks = built.chunks;
+    this.hazardMaterial = built.hazardMaterial;
     this.hazardTexture = built.hazardTexture;
     this.hazardNormalTexture = built.hazardNormalTexture;
     for (const chunk of this.terrainChunks) {
@@ -467,42 +470,45 @@ export class DungeonRenderer {
     }
 
     if (biome === 'camp') {
-      const bg = isHideout ? 0x0e0916 : 0x0e0c0a;
+      const bg = isHideout ? 0x100b18 : 0x0f0c0a;
       this.scene.background = new THREE.Color(bg);
-      this.scene.fog = new THREE.FogExp2(bg, 0.008);
-      this.ambientLight.color.setHex(isHideout ? 0xc4b5fd : 0xfde68a);
-      this.ambientLight.groundColor.setHex(0x281f17);
-      this.ambientLight.intensity = 1.5;
-      this.dirLight.color.setHex(0xfff4d6);
-      this.dirLight.intensity = 1.75;
-      this.playerLight.color.setHex(0xffbe66);
+      this.scene.fog = new THREE.FogExp2(bg, 0.0085);
+      this.ambientLight.color.setHex(isHideout ? 0xc8b8f8 : 0xfde68a);
+      this.ambientLight.groundColor.setHex(0x36281e);
+      this.ambientLight.intensity = 1.42;
+      this.dirLight.color.setHex(0xfff1d4);
+      this.dirLight.intensity = 1.62;
+      this.playerLight.color.setHex(0xffc068);
     } else if (biome === 'crypt') {
-      this.scene.background = new THREE.Color(0x09080f);
-      this.scene.fog = new THREE.FogExp2(0x09080f, 0.011);
-      this.ambientLight.color.setHex(0x9cb4e4);
-      this.ambientLight.groundColor.setHex(0x231e2c);
-      this.ambientLight.intensity = 1.45;
-      this.dirLight.color.setHex(0xdbe7ff);
-      this.dirLight.intensity = 1.7;
-      this.playerLight.color.setHex(0xffad4d);
+      // Target 1: Cool moonlit slate-blue ambient contrasted with warm orange torches
+      this.scene.background = new THREE.Color(0x0b0d14);
+      this.scene.fog = new THREE.FogExp2(0x0b0d14, 0.0115);
+      this.ambientLight.color.setHex(0x9bb8e8);
+      this.ambientLight.groundColor.setHex(0x282d3e);
+      this.ambientLight.intensity = 1.38;
+      this.dirLight.color.setHex(0xdce8ff);
+      this.dirLight.intensity = 1.58;
+      this.playerLight.color.setHex(0xffb45c);
     } else if (biome === 'wetlands') {
-      this.scene.background = new THREE.Color(0x0a100c);
-      this.scene.fog = new THREE.FogExp2(0x0a100c, 0.012);
-      this.ambientLight.color.setHex(0x9fd2aa);
-      this.ambientLight.groundColor.setHex(0x1f2b1e);
-      this.ambientLight.intensity = 1.5;
-      this.dirLight.color.setHex(0xd6f0dc);
-      this.dirLight.intensity = 1.65;
-      this.playerLight.color.setHex(0xffc966);
+      // Target 2: Misty cold bog-green overcast contrasted with warm cabin lanterns & violet lightning
+      this.scene.background = new THREE.Color(0x0c1510);
+      this.scene.fog = new THREE.FogExp2(0x0c1510, 0.014);
+      this.ambientLight.color.setHex(0x98c4a8);
+      this.ambientLight.groundColor.setHex(0x213024);
+      this.ambientLight.intensity = 1.42;
+      this.dirLight.color.setHex(0xd0ead8);
+      this.dirLight.intensity = 1.5;
+      this.playerLight.color.setHex(0xffc466);
     } else {
-      this.scene.background = new THREE.Color(0x14080d);
-      this.scene.fog = new THREE.FogExp2(0x14080d, 0.011);
-      this.ambientLight.color.setHex(0xe298b8);
-      this.ambientLight.groundColor.setHex(0x4a191c);
-      this.ambientLight.intensity = 1.55;
-      this.dirLight.color.setHex(0xffc4b0);
-      this.dirLight.intensity = 1.75;
-      this.playerLight.color.setHex(0xff8e47);
+      // Target 3: Readable dark charcoal basalt + dramatic warm volcanic lava under-glow!
+      this.scene.background = new THREE.Color(0x160a10);
+      this.scene.fog = new THREE.FogExp2(0x160a10, 0.011);
+      this.ambientLight.color.setHex(0xc8a4dc);
+      this.ambientLight.groundColor.setHex(0x8e2c16);
+      this.ambientLight.intensity = 1.48;
+      this.dirLight.color.setHex(0xffc8b0);
+      this.dirLight.intensity = 1.62;
+      this.playerLight.color.setHex(0xff9654);
     }
   }
 
@@ -527,7 +533,7 @@ export class DungeonRenderer {
       addTexturedBox(g, 0.22, 1.55, 0.22, 0, 0.78, 0, pm.ironMetal);
       addTexturedBox(g, 0.44, 0.2, 0.44, 0, 1.6, 0, pm.ironMetal);
       const flameColor = biome === 'wetlands' ? 0xf59e0b : 0xf97316;
-      const flame = addVoxelBox(g, 0.32, 0.44, 0.32, 0, 1.88, 0, 0xfef08a, flameColor, 2.6);
+      const flame = addVoxelBox(g, 0.28, 0.4, 0.28, 0, 1.88, 0, 0xffb347, flameColor, 1.45);
       this.torchFlames.push(flame);
       this.torchPositions.push({ x: p.x, z: p.z });
     } else if (p.kind === 'hut') {
@@ -842,16 +848,20 @@ export class DungeonRenderer {
       ch.group.visible = dx * dx + dz * dz < cullDistSq;
     }
 
-    // 2. Animated scrolling water / mire / magma surface + reflective ripple normal map
+    // 2. Animated voxel water / swamp mire / breathing molten magma surface
     if (this.hazardTexture) {
-      const speed = this.activeBiome === 'abyss' ? 0.08 : 0.045;
+      const speed = this.activeBiome === 'abyss' ? 0.042 : 0.032;
       this.hazardTexture.offset.x = (this.hazardTexture.offset.x + dt * speed) % 1;
-      this.hazardTexture.offset.y = (this.hazardTexture.offset.y + dt * speed * 0.65) % 1;
+      this.hazardTexture.offset.y = (this.hazardTexture.offset.y + dt * speed * 0.55) % 1;
     }
     if (this.hazardNormalTexture) {
-      const nSpeed = this.activeBiome === 'abyss' ? 0.05 : 0.075;
-      this.hazardNormalTexture.offset.x = (this.hazardNormalTexture.offset.x - dt * nSpeed * 0.8) % 1;
+      const nSpeed = this.activeBiome === 'abyss' ? 0.035 : 0.048;
+      this.hazardNormalTexture.offset.x = (this.hazardNormalTexture.offset.x - dt * nSpeed * 0.7) % 1;
       this.hazardNormalTexture.offset.y = (this.hazardNormalTexture.offset.y + dt * nSpeed) % 1;
+    }
+    if (this.hazardMaterial && this.activeBiome === 'abyss') {
+      // Gentle living magma heat pulse without blowing out to white
+      this.hazardMaterial.emissiveIntensity = 1.05 + Math.sin(time * 2.1) * 0.16;
     }
 
     // 3. Subtle atmospheric biome weather particles (wetlands rain, abyss embers, crypt motes)
@@ -979,6 +989,10 @@ export class DungeonRenderer {
       p.mesh.position.z += p.vz * dt;
       if (p.gravity === 0 && p.vy < -5) {
         if (p.mesh.position.y < 0.08) {
+          // Subtle raindrop splash ripple in Wetlands (inspired by Target 2!)
+          if (this.activeBiome === 'wetlands' && this.rings.length < 18 && Math.random() < 0.22) {
+            this.spawnRingVfx(p.mesh.position.x, p.mesh.position.z, 0.42, 0x8fb8a0, 0.32);
+          }
           this.vfxGroup.remove(p.mesh);
           this.particles.splice(i, 1);
           continue;
