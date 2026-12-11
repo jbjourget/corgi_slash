@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { BiomeId } from '../types';
 import type { GeneratedDungeon, PropPlacement } from './DungeonGenerator';
 import { buildChunkedDungeonMeshes, type TerrainChunk } from './VoxelChunkMesher';
+import { populateModularDungeonKit } from './ModularKitInstancer';
 import type { GlbAnimator } from '../voxel/ModelRegistry';
 import {
   addTexturedBox,
@@ -32,7 +33,7 @@ import {
   getSharedPropMaterials,
   getSplatterDecalMaterial,
   setTextureAnisotropy,
-  setWaterEnvMap,
+  type WaterShaderUniforms,
 } from '../voxel/VoxelTextures';
 
 interface VoxelParticle {
@@ -100,10 +101,35 @@ export interface WorldEventNode {
 const PARTICLE_BOX = new THREE.BoxGeometry(1, 1, 1);
 const DECAL_GEO = new THREE.PlaneGeometry(1, 1);
 
+/**
+ * Ensures transparent meshes (translucent water, abyssal glow mist, blood decals, VFX rings)
+ * are excluded from GTAO's opaque depth/normal G-buffer pass so contact shadows render crisply
+ * on submerged rocks and 3D flagstones without rectangular artifacts.
+ */
+class TransparentSafeGTAOPass extends GTAOPass {
+  public _overrideVisibility(): void {
+    const baseFn = (GTAOPass.prototype as unknown as { _overrideVisibility?: () => void })._overrideVisibility;
+    baseFn?.call(this);
+    const cache = (this as unknown as { _visibilityCache?: THREE.Object3D[] })._visibilityCache;
+    if (!cache) return;
+    this.scene.traverse((obj) => {
+      if (!obj.visible || !(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      const isTransparent = Array.isArray(mat) ? mat.some((m) => m.transparent) : Boolean(mat?.transparent);
+      if (isTransparent) {
+        obj.visible = false;
+        cache.push(obj);
+      }
+    });
+  }
+}
+
 export class DungeonRenderer {
   public renderer: THREE.WebGLRenderer;
   public composer: EffectComposer;
+  private gtaoPass: GTAOPass;
   private bloomPass: UnrealBloomPass;
+  private readonly isCoarseTouch: boolean;
   public scene: THREE.Scene;
   public camera: THREE.OrthographicCamera;
 
@@ -112,8 +138,10 @@ export class DungeonRenderer {
   private entityGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
 
+  private dungeonBuildId = 0;
   private terrainChunks: TerrainChunk[] = [];
   private hazardMaterial: THREE.MeshStandardMaterial | null = null;
+  private waterUniforms: WaterShaderUniforms | null = null;
   private hazardTexture: THREE.Texture | null = null;
   private hazardNormalTexture: THREE.Texture | null = null;
   private activeBiome: BiomeId = 'crypt';
@@ -165,15 +193,14 @@ export class DungeonRenderer {
     // Max anisotropic filtering keeps Poly Haven PBR stone & normal maps razor-sharp at isometric angles
     setTextureAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
 
+    this.isCoarseTouch =
+      (typeof window !== 'undefined' &&
+        (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0)) ||
+      false;
+
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x09080e);
     this.scene.fog = new THREE.FogExp2(0x0a0910, 0.011);
-
-    // Apply PMREM environment reflections ONLY to dark water (keeps matte stone/walls 5x faster!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    setWaterEnvMap(envRT.texture);
-    pmrem.dispose();
 
     this.camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 180);
 
@@ -182,17 +209,18 @@ export class DungeonRenderer {
 
     this.dirLight = new THREE.DirectionalLight(0xeef2ff, 1.65);
     this.dirLight.castShadow = true;
-    this.dirLight.shadow.mapSize.width = 1024;
-    this.dirLight.shadow.mapSize.height = 1024;
+    const shadowSize = this.isCoarseTouch ? 1024 : 2048;
+    this.dirLight.shadow.mapSize.width = shadowSize;
+    this.dirLight.shadow.mapSize.height = shadowSize;
     this.dirLight.shadow.camera.near = 2;
     this.dirLight.shadow.camera.far = 90;
-    const sc = 24;
+    const sc = 20;
     this.dirLight.shadow.camera.left = -sc;
     this.dirLight.shadow.camera.right = sc;
     this.dirLight.shadow.camera.top = sc;
     this.dirLight.shadow.camera.bottom = -sc;
-    this.dirLight.shadow.bias = -0.0008;
-    this.dirLight.shadow.normalBias = 0.025;
+    this.dirLight.shadow.bias = -0.0005;
+    this.dirLight.shadow.normalBias = 0.022;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -241,9 +269,37 @@ export class DungeonRenderer {
     this.scene.add(this.entityGroup);
     this.scene.add(this.vfxGroup);
 
-    // Selective Dark-Fantasy Bloom Pipeline (rich warm glow without blinding white blowout)
+    // Selective Dark-Fantasy Post-Processing Pipeline: Render -> GTAO Contact Shadows -> Bloom -> Output
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+    const aoScale = this.isCoarseTouch ? 0.5 : 0.75;
+    this.gtaoPass = new TransparentSafeGTAOPass(
+      this.scene,
+      this.camera,
+      Math.max(256, Math.floor(window.innerWidth * aoScale)),
+      Math.max(256, Math.floor(window.innerHeight * aoScale))
+    );
+    this.gtaoPass.output = GTAOPass.OUTPUT.Default;
+    this.gtaoPass.blendIntensity = this.isCoarseTouch ? 0.62 : 0.72;
+    this.gtaoPass.updateGtaoMaterial({
+      radius: 0.48,
+      distanceExponent: 1.6,
+      thickness: 0.85,
+      scale: 1.15,
+      samples: this.isCoarseTouch ? 8 : 12,
+      distanceFallOff: 1.0,
+    });
+    this.gtaoPass.updatePdMaterial({
+      lumaPhi: 10,
+      depthPhi: 2,
+      normalPhi: 3,
+      radius: 6,
+      rings: 2,
+      samples: this.isCoarseTouch ? 8 : 12,
+    });
+    this.composer.addPass(this.gtaoPass);
+
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
       0.3,
@@ -264,6 +320,8 @@ export class DungeonRenderer {
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(width, height);
+    const aoScale = this.isCoarseTouch ? 0.5 : 0.75;
+    this.gtaoPass.setSize(Math.max(256, Math.floor(width * aoScale)), Math.max(256, Math.floor(height * aoScale)));
     this.bloomPass.setSize(width, height);
     this.aspect = Math.max(0.5, width / Math.max(1, height));
     this.updateFrustum();
@@ -332,7 +390,7 @@ export class DungeonRenderer {
   public setHoverTarget(x: number, z: number, radius: number, colorHex: number, visible: boolean): void {
     this.hoverRing.visible = visible;
     if (visible) {
-      this.hoverRing.position.set(x, 0.09, z);
+      this.hoverRing.position.set(x, 0.16, z);
       this.hoverRing.scale.setScalar(radius * 1.3);
       (this.hoverRing.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
     }
@@ -340,7 +398,7 @@ export class DungeonRenderer {
 
   public showMoveMarker(x: number, z: number): void {
     this.moveMarker.visible = true;
-    this.moveMarker.position.set(x, 0.08, z);
+    this.moveMarker.position.set(x, 0.15, z);
     this.moveMarker.scale.setScalar(1);
     this.moveMarkerTimer = 0.45;
   }
@@ -399,10 +457,12 @@ export class DungeonRenderer {
     }
     this.terrainChunks = [];
     this.hazardMaterial = null;
+    this.waterUniforms = null;
     this.hazardTexture = null;
     this.hazardNormalTexture = null;
 
     this.worldGroup.clear();
+    const buildId = ++this.dungeonBuildId;
     this.torchFlames = [];
     this.torchPositions = [];
     this.crates = [];
@@ -414,19 +474,23 @@ export class DungeonRenderer {
     this.activeBiome = biome;
     this.configureBiomeLighting(biome, dungeon.act.isHideout ?? false);
 
-    // 1. Chunked 16x16 Greedy Mesher + Stylized Dark-Fantasy Voxel Textures + Baked AO & Lava Bounce
+    // 1. Chunked 16x16 Terrain + Extended Deep Water Basins / Volcanic Chasm (Zero Black Void!)
     const built = buildChunkedDungeonMeshes(dungeon, 16);
     this.terrainChunks = built.chunks;
     this.hazardMaterial = built.hazardMaterial;
+    this.waterUniforms = built.waterUniforms;
     this.hazardTexture = built.hazardTexture;
     this.hazardNormalTexture = built.hazardNormalTexture;
     for (const chunk of this.terrainChunks) {
       this.worldGroup.add(chunk.group);
     }
 
+    // 1B. Modular Blender 3D Kit Instancer (Sculpted 3D flagstones, rubble, eroded wall crowns, buttresses & submerged ruins!)
+    populateModularDungeonKit(dungeon, this.worldGroup, () => this.dungeonBuildId === buildId);
+
     // 2. Start Waypoint & Boss Medallion (for combat dungeons)
     const wp = new THREE.Group();
-    wp.position.set(dungeon.startPos.x, 0.04, dungeon.startPos.z);
+    wp.position.set(dungeon.startPos.x, 0.14, dungeon.startPos.z);
     const wpRing = new THREE.Mesh(
       new THREE.RingGeometry(1.15, 1.55, 24),
       new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
@@ -446,7 +510,7 @@ export class DungeonRenderer {
         })
       );
       bm.rotation.x = -Math.PI / 2;
-      bm.position.set(dungeon.bossPos.x, 0.05, dungeon.bossPos.z);
+      bm.position.set(dungeon.bossPos.x, 0.14, dungeon.bossPos.z);
       this.worldGroup.add(bm);
     }
 
@@ -697,7 +761,7 @@ export class DungeonRenderer {
     mesh.rotation.z = Math.random() * Math.PI * 2;
     const s = size * (0.95 + Math.random() * 0.75);
     mesh.scale.set(s, s * (0.8 + Math.random() * 0.35), 1);
-    mesh.position.set(x + (Math.random() - 0.5) * 0.35, 0.032, z + (Math.random() - 0.5) * 0.35);
+    mesh.position.set(x + (Math.random() - 0.5) * 0.35, 0.125, z + (Math.random() - 0.5) * 0.35);
     this.decalGroup.add(mesh);
     this.decals.push(mesh);
 
@@ -848,7 +912,10 @@ export class DungeonRenderer {
       ch.group.visible = dx * dx + dz * dz < cullDistSq;
     }
 
-    // 2. Animated voxel water / swamp mire / breathing molten magma surface
+    // 2. Animated translucent depth water shader (with live torch specular reflections!) & volcanic magma
+    if (this.waterUniforms) {
+      this.waterUniforms.uTime.value = time;
+    }
     if (this.hazardTexture) {
       const speed = this.activeBiome === 'abyss' ? 0.042 : 0.032;
       this.hazardTexture.offset.x = (this.hazardTexture.offset.x + dt * speed) % 1;
@@ -860,7 +927,6 @@ export class DungeonRenderer {
       this.hazardNormalTexture.offset.y = (this.hazardNormalTexture.offset.y + dt * nSpeed) % 1;
     }
     if (this.hazardMaterial && this.activeBiome === 'abyss') {
-      // Gentle living magma heat pulse without blowing out to white
       this.hazardMaterial.emissiveIntensity = 1.05 + Math.sin(time * 2.1) * 0.16;
     }
 
@@ -964,9 +1030,19 @@ export class DungeonRenderer {
         if (t && t.dSq < 460) {
           tl.position.set(t.x, 2.35, t.z);
           tl.intensity = 4.4 + Math.sin(time * 12 + t.idx * 2.1) * 0.7;
+          if (this.waterUniforms) {
+            this.waterUniforms.uTorchPos.value[i].set(t.x, 2.35, t.z);
+          }
         } else {
           tl.intensity = 0;
+          if (this.waterUniforms) {
+            this.waterUniforms.uTorchPos.value[i].set(0, -100, 0);
+          }
         }
+      }
+    } else if (this.waterUniforms) {
+      for (let i = 0; i < 6; i++) {
+        this.waterUniforms.uTorchPos.value[i].set(0, -100, 0);
       }
     }
 
