@@ -45,7 +45,70 @@ export const AVAILABLE_GLB_MODELS = new Set<ModelKey>([
   'voidling',
   'boss_gorgath',
   'boss_malphor',
+  'pillar_crypt',
+  'sarcophagus',
+  'crystal_abyss',
+  'hut_wetlands',
+  'tree_wetlands',
+  'strongbox',
 ]);
+
+interface ModelVariantSpec {
+  file: string;
+  heightMult?: number;
+  weight?: number;
+}
+
+/**
+ * Multi-variant props (intact, weathered, cracked, broken/ruined) so dungeon rooms
+ * feel organic and non-repetitive. Each variant is cached independently once loaded.
+ */
+const MODEL_VARIANTS: Partial<Record<ModelKey, ModelVariantSpec[]>> = {
+  strongbox: [
+    { file: 'strongbox', heightMult: 1.0, weight: 1.0 },
+    { file: 'strongbox_2', heightMult: 1.0, weight: 1.0 },
+  ],
+  pillar_crypt: [
+    { file: 'pillar_crypt', heightMult: 1.0, weight: 1.0 },
+    { file: 'pillar_crypt_2', heightMult: 1.0, weight: 1.1 },
+    { file: 'pillar_crypt_3', heightMult: 0.54, weight: 0.9 },
+  ],
+  sarcophagus: [
+    { file: 'sarcophagus', heightMult: 1.0, weight: 1.0 },
+    { file: 'sarcophagus_2', heightMult: 1.05, weight: 1.0 },
+    { file: 'sarcophagus_3', heightMult: 0.96, weight: 0.9 },
+  ],
+  crystal_abyss: [
+    { file: 'crystal_abyss', heightMult: 1.0, weight: 1.0 },
+    { file: 'crystal_abyss_2', heightMult: 0.96, weight: 1.0 },
+    { file: 'crystal_abyss_3', heightMult: 0.68, weight: 0.95 },
+  ],
+  tree_wetlands: [
+    { file: 'tree_wetlands', heightMult: 1.0, weight: 1.0 },
+    { file: 'tree_wetlands_2', heightMult: 0.92, weight: 1.0 },
+    { file: 'tree_wetlands_3', heightMult: 0.62, weight: 0.85 },
+  ],
+  hut_wetlands: [
+    { file: 'hut_wetlands', heightMult: 1.0, weight: 1.0 },
+    { file: 'hut_wetlands_2', heightMult: 1.04, weight: 1.0 },
+    { file: 'hut_wetlands_3', heightMult: 0.86, weight: 0.85 },
+  ],
+};
+
+function pickModelVariant(key: ModelKey): ModelVariantSpec {
+  const list = MODEL_VARIANTS[key];
+  if (!list || list.length === 0) {
+    return { file: key, heightMult: 1.0 };
+  }
+  let total = 0;
+  for (const v of list) total += v.weight ?? 1;
+  let roll = Math.random() * total;
+  for (const v of list) {
+    roll -= v.weight ?? 1;
+    if (roll <= 0) return v;
+  }
+  return list[0];
+}
 
 const MODEL_SPECS: Record<ModelKey, ModelSpec> = {
   corgi_hero: { targetHeight: 1.62, rotY: 0 },
@@ -334,7 +397,7 @@ export class GlbAnimator {
 const BASE_MODEL_URL = `${import.meta.env.BASE_URL}models/`;
 const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-const prototypePromises = new Map<ModelKey, Promise<GlbPrototype | null>>();
+const prototypePromises = new Map<string, Promise<GlbPrototype | null>>();
 
 function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
   const wrapper = new THREE.Group();
@@ -423,19 +486,30 @@ function normalizePrototype(raw: THREE.Object3D, spec: ModelSpec): THREE.Group {
   return wrapper;
 }
 
-export function loadGlbPrototype(key: ModelKey): Promise<GlbPrototype | null> {
+export function loadGlbPrototype(
+  key: ModelKey,
+  variant?: ModelVariantSpec
+): Promise<GlbPrototype | null> {
   if (!AVAILABLE_GLB_MODELS.has(key)) {
     return Promise.resolve(null);
   }
-  const existing = prototypePromises.get(key);
+  const specVariant = variant ?? { file: key, heightMult: 1.0 };
+  const cacheKey = specVariant.file;
+  const existing = prototypePromises.get(cacheKey);
   if (existing) return existing;
 
-  const url = `${BASE_MODEL_URL}${key}.glb`;
+  const baseSpec = MODEL_SPECS[key];
+  const effectiveSpec: ModelSpec = {
+    ...baseSpec,
+    targetHeight: baseSpec.targetHeight * (specVariant.heightMult ?? 1.0),
+  };
+
+  const url = `${BASE_MODEL_URL}${cacheKey}.glb`;
   const promise = new Promise<GlbPrototype | null>((resolve) => {
     gltfLoader.load(
       url,
       (gltf) => {
-        const normalized = normalizePrototype(gltf.scene, MODEL_SPECS[key]);
+        const normalized = normalizePrototype(gltf.scene, effectiveSpec);
         resolve({
           scene: normalized,
           animations: gltf.animations ?? [],
@@ -449,7 +523,7 @@ export function loadGlbPrototype(key: ModelKey): Promise<GlbPrototype | null> {
     );
   });
 
-  prototypePromises.set(key, promise);
+  prototypePromises.set(cacheKey, promise);
   return promise;
 }
 
@@ -467,7 +541,8 @@ export function trySwapWithGlb(
   onReady?: (instance: GlbInstance) => void
 ): void {
   if (!AVAILABLE_GLB_MODELS.has(key)) return;
-  loadGlbPrototype(key).then((proto) => {
+  const variant = pickModelVariant(key);
+  loadGlbPrototype(key, variant).then((proto) => {
     if (!proto) return;
     // Hide fallback meshes while preserving named anchors (weapons, rings, flames)
     for (const child of container.children) {
@@ -475,7 +550,7 @@ export function trySwapWithGlb(
       child.visible = false;
     }
     const clone = SkeletonUtils.clone(proto.scene) as THREE.Group;
-    clone.name = `glb_${key}`;
+    clone.name = `glb_${variant.file}`;
     clone.scale.multiplyScalar(scaleMult);
     container.add(clone);
     onReady?.({ object: clone, animations: proto.animations });
